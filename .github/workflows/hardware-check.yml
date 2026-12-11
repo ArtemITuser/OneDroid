@@ -2,7 +2,7 @@ name: OneDroid hardware bridge checks
 
 on:
   push:
-    branches: [onedroid/flashlight-bridge]
+    branches: [main, onedroid/flashlight-bridge]
     paths:
       - "app/**"
       - "guest/camera/**"
