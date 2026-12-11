@@ -6,6 +6,13 @@ on:
     branches: [main, onedroid/v0.5-port]
     paths:
       - ".github/workflows/build-apk.yml"
+      - "app/**"
+      - "kernel/**"
+      - "gpu/**"
+      - "guest/**"
+      - "scripts/**"
+      - "tools/fwprep/**"
+      - "CMakeLists.txt"
 
 permissions:
   contents: read
