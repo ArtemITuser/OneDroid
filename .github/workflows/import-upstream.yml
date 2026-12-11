@@ -1,6 +1,7 @@
-name: Import iDroid source history
+name: Import upstream source and tags
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths:
@@ -13,7 +14,7 @@ jobs:
   import:
     runs-on: ubuntu-latest
     steps:
-      - name: Fetch and import the upstream repository
+      - name: Fetch and import all upstream refs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -22,5 +23,6 @@ jobs:
           cd source
           git remote add upstream https://github.com/tiann/iDroid.git
           git fetch --no-tags upstream main
+          git fetch upstream --tags
           git remote add origin https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git
-          git push --force origin FETCH_HEAD:refs/heads/main
+          git push --mirror origin
