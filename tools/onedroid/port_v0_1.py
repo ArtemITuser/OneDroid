@@ -355,7 +355,7 @@ struct StreamMethods {
 
 def package_and_identity() -> None:
     for file in ROOT.rglob("*"):
-        if not file.is_file() or ".git" in file.parts or "build" in file.parts or "work" in file.parts:
+        if file == ROOT / "tools/onedroid/port_v0_1.py" or not file.is_file() or ".git" in file.parts or "build" in file.parts or "work" in file.parts:
             continue
         try:
             source = file.read_text(encoding="utf-8")
