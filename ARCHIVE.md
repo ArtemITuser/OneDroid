@@ -4,8 +4,8 @@ Original source: https://github.com/tiann/iDroid
 
 | Release | Upstream commit | Snapshot | Archive tag |
 |---|---|---|---|
-| v0.1 |  | [releases/v0.1](releases/v0.1) |  |
-| v0.2 |  | [releases/v0.2](releases/v0.2) |  |
-| v0.3 |  | [releases/v0.3](releases/v0.3) |  |
-| v0.4 |  | [releases/v0.4](releases/v0.4) |  |
-| v0.5 |  | [releases/v0.5](releases/v0.5) |  |
+| v0.1 | c001a0ab7b1bc63b34b1782ae4fcd89ec07d7e9f | releases/v0.1/ | upstream-v0.1 |
+| v0.2 | 75defda15f4515cccd132eff9601bb7662e8d245 | releases/v0.2/ | upstream-v0.2 |
+| v0.3 | ae57c0a5fd41204ea7eabccea0b860c854cfd328 | releases/v0.3/ | upstream-v0.3 |
+| v0.4 | b3ab05524266cb3b4f26c669b700058f646fc706 | releases/v0.4/ | upstream-v0.4 |
+| v0.5 | 45d4d3555579f8559c50af30fed0b27c101c5cef | releases/v0.5/ | upstream-v0.5 |
