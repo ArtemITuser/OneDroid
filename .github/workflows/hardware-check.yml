@@ -8,6 +8,7 @@ on:
       - "guest/camera/**"
       - "tools/fwprep/**"
       - "scripts/build-camera.sh"
+      - ".github/workflows/hardware-check.yml"
 
 permissions:
   contents: read
