@@ -23,7 +23,7 @@ import android.os.PowerManager;
  * screen is off: they take a while.
  */
 public final class DownloadService extends Service {
-    static final String START = "dev.idroid.panel.download.START", PAUSE = "dev.idroid.panel.download.PAUSE";
+    static final String START = "dev.onedroid.panel.download.START", PAUSE = "dev.onedroid.panel.download.PAUSE";
     private static final String CHANNEL = "download";
     private static final int NOTIFICATION = 1;
 
@@ -72,9 +72,9 @@ public final class DownloadService extends Service {
         final Uri local = intent == null ? null : intent.getData();
         localRun = local != null;
         cancelled = false;
-        wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "iDroid:download");
+        wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OneDroid:download");
         wake.acquire();
-        wifi = getSystemService(WifiManager.class).createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "iDroid:download");
+        wifi = getSystemService(WifiManager.class).createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "OneDroid:download");
         if (local == null) wifi.acquire();
         new Thread(() -> {
             try {
