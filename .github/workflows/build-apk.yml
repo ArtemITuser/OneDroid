@@ -92,6 +92,7 @@ jobs:
           set -eu
           scripts/gpu-sources.sh
           cd work/src/reims-vgpu
+          rustup toolchain install
           rustup target add aarch64-linux-android
           cd ../../..
           scripts/build-gpu.sh lib bundle host
