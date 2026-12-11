@@ -121,7 +121,7 @@ def flashlight_guest_and_fwprep() -> None:
     p = "tools/fwprep/camera.go"
     edit(p,
          "\tHasAutoFocus                        *bool\n}",
-         "\tHasAutoFocus                        *bool\n\tTorchAvailable                      *bool\n}")
+         "\tHasAutoFocus                        *bool\n\tTorchAvailable                      *bool `json:\\\"torchAvailable\\\"`\n}")
     edit(p,
          """\t\tfor key, value := range map[string]*float64{"PixelSize": lens.PixelSize, "FocalLength": lens.FocalLength, "LensFNumber": lens.LensFNumber} {
 \t\t\tif value != nil {
@@ -341,6 +341,45 @@ static void dispose(CFTypeRef dev) {
          """  if (!err)
     ((struct DeviceState *)CMBaseObjectGetDerivedStorage(*out))->streams =
         CFArrayCreateCopy(alloc, (CFArrayRef)streams);""")
+
+
+    p = "tools/fwprep/camera_test.go"
+    edit(p,
+         '\trear := \`{"Back Camera":{"width":4096,"height":3072}}\`',
+         '\trear := \`{"Back Camera":{"width":4096,"height":3072,"torchAvailable":true}}\`')
+    edit(p,
+         '\tboth := \`{"Back Camera":{"width":4096,"height":3072},"Front Camera":{"width":3264,"height":2448}}\`',
+         '\tboth := \`{"Back Camera":{"width":4096,"height":3072,"torchAvailable":true},"Front Camera":{"width":3264,"height":2448,"torchAvailable":false}}\`')
+    edit(p,
+         """\tfor _, class := range []string{"AppleCamera", "AppleM2ScalerCSCDriver"} {
+\t\tif !bytes.Contains(first, []byte(class)) {
+\t\t\tt.Fatalf("missing registry class %s", class)
+\t\t}
+\t}
+}""",
+         """\tfor _, class := range []string{"AppleCamera", "AppleM2ScalerCSCDriver"} {
+\t\tif !bytes.Contains(first, []byte(class)) {
+\t\t\tt.Fatalf("missing registry class %s", class)
+\t\t}
+\t}
+\tdevices := got["AVCaptureDevices"].([]any)
+\tavailability := map[string]bool{}
+\tfor _, entry := range devices {
+\t\tdevice := entry.(map[string]any)
+\t\tprops := device["iDroidLensProperties"].(map[string]any)
+\t\tavailable, ok := props["TorchAvailable"].(bool)
+\t\tif !ok {
+\t\t\tt.Fatalf("%s has no TorchAvailable property", device["uniqueName"])
+\t\t}
+\t\tavailability[device["uniqueName"].(string)] = available
+\t}
+\tif !availability["Back Camera"] {
+\t\tt.Fatal("rear-camera torch availability was lost")
+\t}
+\tif availability["Front Camera"] {
+\t\tt.Fatal("front-camera torch availability was changed")
+\t}
+}""")
 
 
 def package_and_identity() -> None:
