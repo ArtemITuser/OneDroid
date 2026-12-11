@@ -57,10 +57,16 @@ jobs:
           ninja --version
           xcodebuild -version
 
+      - name: Set Android environment
+        run: |
+          set -eu
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          test -d "$SDK/platforms"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$SDK/ndk/29.0.14206865" >> "$GITHUB_ENV"
+
       - name: Build GPU host, Vulkan Metal bridge and guest bundle
-        env:
-          ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
-          ANDROID_NDK: ${{ env.ANDROID_SDK_ROOT }}/ndk/29.0.14206865
         run: |
           set -eu
           scripts/gpu-sources.sh
@@ -79,8 +85,6 @@ jobs:
 
       - name: Build ikernel and package OneDroid
         env:
-          ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
-          ANDROID_NDK: ${{ env.ANDROID_SDK_ROOT }}/ndk/29.0.14206865
           VERSION_NAME: "0.1.0"
           VERSION_CODE: "100"
         run: |
