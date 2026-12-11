@@ -58,8 +58,8 @@ func TestCameraInstallAndUpgrade(t *testing.T) {
 		return b
 	}
 	original := read(profilePath)
-	rear := `{"Back Camera":{"width":4096,"height":3072}}`
-	both := `{"Back Camera":{"width":4096,"height":3072},"Front Camera":{"width":3264,"height":2448}}`
+	rear := `{"Back Camera":{"width":4096,"height":3072,"torchAvailable":true}}`
+	both := `{"Back Camera":{"width":4096,"height":3072,"torchAvailable":true},"Front Camera":{"width":3264,"height":2448,"torchAvailable":false}}`
 	run("first", rear)
 	registry := filepath.Join(root, registryDir, registryFile)
 	first := read(registry)
@@ -100,5 +100,22 @@ func TestCameraInstallAndUpgrade(t *testing.T) {
 		if !bytes.Contains(first, []byte(class)) {
 			t.Fatalf("missing registry class %s", class)
 		}
+	}
+	devices := got["AVCaptureDevices"].([]any)
+	availability := map[string]bool{}
+	for _, entry := range devices {
+		device := entry.(map[string]any)
+		props := device["iDroidLensProperties"].(map[string]any)
+		available, ok := props["TorchAvailable"].(bool)
+		if !ok {
+			t.Fatalf("%s has no TorchAvailable property", device["uniqueName"])
+		}
+		availability[device["uniqueName"].(string)] = available
+	}
+	if !availability["Back Camera"] {
+		t.Fatal("rear-camera torch availability was lost")
+	}
+	if availability["Front Camera"] {
+		t.Fatal("front-camera torch availability was changed")
 	}
 }
