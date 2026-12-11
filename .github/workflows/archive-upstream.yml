@@ -1,7 +1,7 @@
 name: Archive upstream iDroid releases
 
 on:
-  # Первый запуск сразу после добавления workflow; далее — тихая периодическая проверка.
+  # Первый запуск сразу после изменения workflow; затем — фоновая проверка дважды в сутки.
   push:
     branches: [main]
     paths:
@@ -19,9 +19,9 @@ concurrency:
 
 jobs:
   archive:
-    name: Mirror stable upstream tags
+    name: Archive stable upstream snapshots
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Check out OneDroid
         uses: actions/checkout@v4
@@ -52,44 +52,87 @@ jobs:
             exit 0
           fi
 
-          latest_version="${versions[${#versions[@]}-1]}"
-          latest_sha="$(git rev-parse "refs/tags/upstream/${latest_version}^{commit}")"
-
-          echo "Latest upstream release: ${latest_version} (${latest_sha})"
-
-          # Archive branch is a clean upstream mirror, not a copy of OneDroid/main.
-          # The branch advances only by fast-forward; unexpected history rewrites stop the job.
+          # Archive is a separate catalogue: each source release lives under releases/vX.Y.
+          # This keeps upstream .github/workflows files nested, so they are never activated here.
           if git ls-remote --exit-code origin refs/heads/archive >/dev/null 2>&1; then
             git fetch origin '+refs/heads/archive:refs/remotes/origin/archive'
-            current_sha="$(git rev-parse refs/remotes/origin/archive)"
-
-            if [[ "${current_sha}" == "${latest_sha}" ]]; then
-              echo "Archive branch is already at ${latest_version}."
-            elif git merge-base --is-ancestor "${current_sha}" "${latest_sha}"; then
-              git push origin "${latest_sha}:refs/heads/archive"
-              echo "Advanced archive branch to ${latest_version}."
-            else
-              echo "::error::Upstream history is not a fast-forward from the archived branch. Refusing to rewrite archive."
-              exit 1
-            fi
+            git checkout -B archive refs/remotes/origin/archive
           else
-            git push origin "${latest_sha}:refs/heads/archive"
-            echo "Created archive branch at ${latest_version}."
+            git checkout --orphan archive
+            git rm -rf . >/dev/null 2>&1 || true
+            cat > ARCHIVE.md <<'EOF'
+          # Upstream iDroid release archive
+
+          Unmodified source snapshots from https://github.com/tiann/iDroid.
+          Each release is stored under `releases/<tag>/`. The `upstream-<tag>`
+          Git tag points to the OneDroid archive commit containing that snapshot.
+          EOF
+            git add ARCHIVE.md
+            git commit -m "archive: initialize upstream release archive [skip ci]"
           fi
 
-          # Keep an immutable local tag for every stable upstream release.
-          # No GitHub Release, PR, issue, discussion comment or announcement is created.
-          for version in "${versions[@]}"; do
-            archive_tag="upstream-${version}"
-            release_sha="$(git rev-parse "refs/tags/upstream/${version}^{commit}")"
+          mkdir -p releases
+          new_tags=()
 
-            if git ls-remote --exit-code origin "refs/tags/${archive_tag}" >/dev/null 2>&1; then
-              echo "Already archived: ${archive_tag}"
-              continue
+          for version in "${versions[@]}"; do
+            version_dir="releases/${version}"
+            source_ref="refs/tags/upstream/${version}"
+            source_sha="$(git rev-parse "${source_ref}^{commit}")"
+
+            if [[ ! -d "${version_dir}" ]]; then
+              temp_dir="$(mktemp -d)"
+              git archive "${source_ref}" | tar -xf - -C "${temp_dir}"
+              mkdir -p "${version_dir}"
+              cp -a "${temp_dir}/." "${version_dir}/"
+              rm -rf "${temp_dir}"
+
+              cat > "${version_dir}/ARCHIVE-INFO.txt" <<EOF
+          Upstream repository: https://github.com/tiann/iDroid
+          Upstream tag: ${version}
+          Upstream commit: ${source_sha}
+          Snapshot path: ${version_dir}/
+          EOF
+
+              git add "${version_dir}"
+              git commit -m "archive: snapshot upstream iDroid ${version} [skip ci]"
+              echo "Archived ${version} (${source_sha})."
+            else
+              echo "Snapshot already present: ${version}."
             fi
 
-            git tag -a "${archive_tag}" "${release_sha}" \
-              -m "Archive upstream tiann/iDroid ${version}"
-            git push origin "refs/tags/${archive_tag}"
-            echo "Saved release tag: ${archive_tag} (${release_sha})"
+            archive_tag="upstream-${version}"
+            if ! git show-ref --verify --quiet "refs/tags/${archive_tag}"; then
+              snapshot_commit="$(git log -1 --format=%H -- "${version_dir}")"
+              git tag -a "${archive_tag}" "${snapshot_commit}" \
+                -m "Archived upstream tiann/iDroid ${version}"
+              new_tags+=("${archive_tag}")
+            fi
           done
+
+          {
+            echo "# Upstream iDroid release archive"
+            echo
+            echo "Original source: https://github.com/tiann/iDroid"
+            echo
+            echo "| Release | Upstream commit | Snapshot | Archive tag |"
+            echo "|---|---|---|---|"
+            for version in "${versions[@]}"; do
+              source_sha="$(git rev-parse "refs/tags/upstream/${version}^{commit}")"
+              echo "| ${version} | `${source_sha}` | [releases/${version}](releases/${version}) | `upstream-${version}` |"
+            done
+          } > ARCHIVE.md
+
+          git add ARCHIVE.md
+          if ! git diff --cached --quiet; then
+            git commit -m "archive: update upstream release index [skip ci]"
+          fi
+
+          # A regular push preserves the archive branch history; no force-pushes.
+          git push origin HEAD:refs/heads/archive
+
+          for archive_tag in "${new_tags[@]}"; do
+            git push origin "refs/tags/${archive_tag}"
+            echo "Created archive tag ${archive_tag}."
+          done
+
+          echo "Archive is up to date at ${versions[${#versions[@]}-1]}."
