@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+  <rect width="108" height="108" rx="24" fill="#101827"/>
+  <g>
+    <path fill="#42C8F5" fill-rule="evenodd" d="M35 12C18 12 7 24 7 41v26c0 17 11 29 28 29h4c17 0 28-12 28-29V41c0-17-11-29-28-29zm0 16h4c7 0 12 5 12 13v26c0 8-5 13-12 13h-4c-7 0-12-5-12-13V41c0-8 5-13 12-13z"/>
+    <path fill="#F5F7FB" d="M53 12h15c19 0 32 13 32 32v20c0 19-13 32-32 32H53V80h15c10 0 16-6 16-16V44c0-10-6-16-16-16H53z"/>
+    <animateTransform attributeName="transform" type="scale" values="1;1.035;1" dur="1.8s" repeatCount="indefinite" additive="sum"/>
+  </g>
+</svg>

@@ -44,6 +44,8 @@ struct StreamState {
   bool lockInit;
   NSMutableDictionary *properties;
   bool hasStillOutput;
+  bool torchAvailable;
+  int torchMode; /* AVCaptureDevice torch mode: off=0, on=1, auto=2 */
   int width, height;
   bool front;
   int control; /* fd + 1 while active, zero-initialized by Core Media */
@@ -73,6 +75,9 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
     @"VideoOutputsEnabled" : [NSDictionary dictionary],
     @"MinimumFrameRate" : @15,
     @"MaximumFrameRate" : @30,
+    @"TorchAvailable" : @(state->torchAvailable),
+    @"TorchMode" : @(state->torchMode),
+    @"TorchActive" : @(state->torchMode == 1 && state->control != 0),
 
     @"SupportedColorSpaces" : @[ @0 ],
     @"FormatIndex" : @0,
@@ -131,6 +136,34 @@ static int set(CFTypeRef o, CFStringRef k, CFTypeRef v) {
   if (CFEqual(k, CFSTR("FormatIndex")))
     return [(NSNumber *)v intValue] == 0 ? 0 : -12784;
   struct StreamState *state = CMBaseObjectGetDerivedStorage(o);
+  if (CFEqual(k, CFSTR("TorchMode"))) {
+    NSInteger requested = [(NSNumber *)v integerValue];
+    if (requested < 0 || requested > 2) return -12784;
+    int effective = requested == 1 ? 1 : 0;
+    pthread_mutex_lock(&state->lock);
+    if (effective && !state->torchAvailable) {
+      pthread_mutex_unlock(&state->lock);
+      return -12780;
+    }
+    int fd = state->control ? state->control - 1 : -1;
+    if (fd >= 0) {
+      const uint8_t command = effective ? 2 : 3;
+      ssize_t n;
+      do {
+        n = send(fd, &command, 1, MSG_DONTWAIT);
+      } while (n < 0 && errno == EINTR);
+      if (n != 1) {
+        pthread_mutex_unlock(&state->lock);
+        return -12780;
+      }
+    }
+    if (!state->properties)
+      state->properties = [[NSMutableDictionary alloc] init];
+    state->torchMode = requested;
+    state->properties[@"TorchMode"] = @(requested);
+    pthread_mutex_unlock(&state->lock);
+    return 0;
+  }
   if (CFEqual(k, CFSTR("StillImageCaptureNow"))) {
     int err = -12780;
     pthread_mutex_lock(&state->lock);
@@ -165,6 +198,12 @@ static int stop_stream(CFTypeRef stream) {
   pthread_mutex_lock(&state->lock);
   state->session++;
   int fd = state->control ? state->control - 1 : -1;
+  if (fd >= 0 && state->torchMode == 1) {
+    const uint8_t torchOff = 3;
+    send(fd, &torchOff, 1, MSG_DONTWAIT);
+  }
+  state->torchMode = 0;
+  if (state->properties) state->properties[@"TorchMode"] = @0;
   state->control = 0;
   state->hasStillOutput = false;
   pthread_mutex_unlock(&state->lock);
@@ -351,7 +390,8 @@ static int start_stream(CFTypeRef stream) {
     [outputs addObject:@{@"BufferPool" : pool, @"PixelBufferHandler" : block,
                          @"StillImage" : @(still)}];
   }
-  if (!outputs.count) {
+  bool torchOnly = state->torchMode == 1 && state->torchAvailable;
+  if (!outputs.count && !torchOnly) {
     pthread_mutex_unlock(&state->lock);
     return -12780;
   }
@@ -393,8 +433,20 @@ static int start_stream(CFTypeRef stream) {
   state->control = control + 1;
   state->pumping = true;
   state->hasPumpThread = false;
+  int initialTorchMode = state->torchMode;
   CFRetain(stream);
   pthread_mutex_unlock(&state->lock);
+  if (initialTorchMode == 1) {
+    const uint8_t torchOn = 2;
+    ssize_t n;
+    do {
+      n = send(control, &torchOn, 1, MSG_DONTWAIT);
+    } while (n < 0 && errno == EINTR);
+    if (n != 1) {
+      stop_stream(stream);
+      return -12780;
+    }
+  }
   dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
                  ^{
                    pump(stream, fd, session, outputs, front);
@@ -433,29 +485,64 @@ static const struct Base stream_base = {.version = 1,
                                         .set = set,
                                         .invalidate = stop_stream};
 static const struct Table stream_table = {NULL, &stream_base, &stream_methods};
+struct DeviceState {
+  CFArrayRef streams;
+};
+
 static int device_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
                        CFTypeRef *out) {
   (void)a;
   *out = NULL;
-  if (CFEqual(k, CFSTR("SupportedPropertiesDictionary")))
+  struct DeviceState *device = CMBaseObjectGetDerivedStorage(o);
+  if (CFEqual(k, CFSTR("SupportedPropertiesDictionary"))) {
     *out = CFRetain((CFTypeRef) @{
       @"StreamArray" : [NSDictionary dictionary],
-      @"Clock" : [NSDictionary dictionary]
+      @"Clock" : [NSDictionary dictionary],
+      @"TorchAvailable" : [NSDictionary dictionary],
+      @"TorchMode" : [NSDictionary dictionary],
+      @"TorchActive" : [NSDictionary dictionary]
     });
-  else if (CFEqual(k, CFSTR("Clock")))
+  } else if (CFEqual(k, CFSTR("Clock"))) {
     *out = CFRetain(CMClockGetHostTimeClock());
-  else if (CFEqual(k, CFSTR("StreamArray")))
-    *out = CFRetain(*(CFArrayRef *)CMBaseObjectGetDerivedStorage(o));
+  } else if (CFEqual(k, CFSTR("StreamArray"))) {
+    if (device->streams) *out = CFRetain(device->streams);
+  } else if (device->streams && CFArrayGetCount(device->streams) > 0) {
+    CFTypeRef stream = CFArrayGetValueAtIndex(device->streams, 0);
+    return stream_copy(stream, k, a, out);
+  }
   return *out ? 0 : -12784;
 }
+
+static int device_set(CFTypeRef o, CFStringRef k, CFTypeRef v) {
+  struct DeviceState *device = CMBaseObjectGetDerivedStorage(o);
+  if (!device->streams || CFArrayGetCount(device->streams) == 0)
+    return -12780;
+  CFTypeRef stream = CFArrayGetValueAtIndex(device->streams, 0);
+  int err = set(stream, k, v);
+  if (err || !CFEqual(k, CFSTR("TorchMode")))
+    return err;
+  if ([(NSNumber *)v integerValue] == 1)
+    return start_stream(stream);
+
+  struct StreamState *state = CMBaseObjectGetDerivedStorage(stream);
+  pthread_mutex_lock(&state->lock);
+  NSDictionary *enabled = state->properties[@"VideoOutputsEnabled"];
+  BOOL hasOutputs = [enabled[@"PrimaryScaler"] boolValue] || [enabled[@"StillImage"] boolValue];
+  pthread_mutex_unlock(&state->lock);
+  return hasOutputs ? 0 : stop_stream(stream);
+}
+
 static void dispose(CFTypeRef dev) {
-  CFArrayRef arr = *(CFArrayRef *)CMBaseObjectGetDerivedStorage(dev);
-  if (arr)
-    CFRelease(arr);
+  struct DeviceState *device = CMBaseObjectGetDerivedStorage(dev);
+  if (device->streams) {
+    CFRelease(device->streams);
+    device->streams = NULL;
+  }
 }
 static const struct Base dev_base = {.version = 1,
-                                     .storage = sizeof(CFArrayRef),
+                                     .storage = sizeof(struct DeviceState),
                                      .copy = device_copy,
+                                     .set = device_set,
                                      .invalidate = stop,
                                      .finalize = dispose};
 static const struct Table dev_table = {NULL, &dev_base, device_methods};
@@ -485,13 +572,16 @@ int ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID,
     state->height = [format[@"SensorHeight"] intValue];
     state->front = front;
     state->properties = [device[@"iDroidLensProperties"] mutableCopy];
+    state->torchAvailable = [state->properties[@"TorchAvailable"] boolValue];
+    state->torchMode = 0;
     [streams addObject:(id)stream];
     CFRelease(stream);
   }
   if (!streams.count) return -12780;
   int err = CMDerivedObjectCreate(alloc, &dev_table, FigCaptureDeviceGetClassID(), out);
   if (!err)
-    *(CFArrayRef *)CMBaseObjectGetDerivedStorage(*out) = CFArrayCreateCopy(alloc, (CFArrayRef)streams);
+    ((struct DeviceState *)CMBaseObjectGetDerivedStorage(*out))->streams =
+        CFArrayCreateCopy(alloc, (CFArrayRef)streams);
   fprintf(stderr, "camera-provider create %d\n", err);
   return err;
 }

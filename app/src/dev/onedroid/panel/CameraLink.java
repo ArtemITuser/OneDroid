@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package dev.idroid.panel;
+package dev.onedroid.panel;
 
 import android.Manifest;
 import android.app.Activity;
@@ -27,6 +27,7 @@ import android.view.Surface;
 import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -48,6 +49,7 @@ final class CameraLink implements Closeable {
     private static final class Client {
         final LocalSocket socket;
         final boolean front;
+        boolean torchRequested;
         Client(LocalSocket socket, boolean front) {
             this.socket = socket;
             this.front = front;
@@ -64,6 +66,8 @@ final class CameraLink implements Closeable {
     private ImageReader reader;
     private ImageReader stillReader;
     private CameraCaptureSession session;
+    private boolean torchAvailable;
+    private boolean torchEnabled;
     private Integer cameraRotation;
     private boolean previewShot;
     private int copyRotation;
@@ -120,8 +124,18 @@ final class CameraLink implements Closeable {
                     handler.post(() -> open(active));
                 else activity.requestPermissions(new String[]{Manifest.permission.CAMERA}, REQUEST);
             });
-            while (socket.getInputStream().read() == 1)
-                handler.post(() -> captureStill(active));
+            InputStream commands = socket.getInputStream();
+            int command;
+            while ((command = commands.read()) != -1) {
+                switch (command) {
+                    case 1: handler.post(() -> captureStill(active)); break;
+                    case 2: handler.post(() -> setTorch(active, true)); break;
+                    case 3: handler.post(() -> setTorch(active, false)); break;
+                    default:
+                        Log.w("iDroidCamera", "Unknown guest camera command: " + command);
+                        return;
+                }
+            }
         } catch (IOException e) {
             if (!closed) Log.w("iDroidCamera", "Capture connection closed", e);
         } finally {
@@ -148,6 +162,7 @@ final class CameraLink implements Closeable {
         if (closed || current != client) return;
         releaseCamera();
         activeClient = client;
+        torchEnabled = client.torchRequested;
         CameraManager manager = activity.getSystemService(CameraManager.class);
         if (manager == null) { disconnect(client.socket); return; }
         try {
@@ -155,6 +170,7 @@ final class CameraLink implements Closeable {
             for (String id : manager.getCameraIdList()) {
                 CameraCharacteristics info = manager.getCameraCharacteristics(id);
                 if (!Integer.valueOf(facing).equals(info.get(CameraCharacteristics.LENS_FACING))) continue;
+                boolean flashAvailable = Boolean.TRUE.equals(info.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
                 Size[] sizes = yuvSizes(info);
                 if (sizes == null || stillSize(activity, info, sizes) == null) continue;
                 Integer mount = info.get(CameraCharacteristics.SENSOR_ORIENTATION);
@@ -166,6 +182,13 @@ final class CameraLink implements Closeable {
                     @Override public void onOpened(CameraDevice device) {
                         if (current != client || closed) { device.close(); return; }
                         camera = device;
+                        torchAvailable = flashAvailable;
+                        if (!torchAvailable) {
+                            torchEnabled = false;
+                            client.torchRequested = false;
+                        } else {
+                            torchEnabled = client.torchRequested;
+                        }
                         cameraRotation = rotation;
                         copyRotation = softwareRotation;
                         startPreview(client, sizes, info);
@@ -263,6 +286,7 @@ final class CameraLink implements Closeable {
             if (still == null) continue;
             JSONObject lens = new JSONObject();
             lens.put("width", still.getWidth()).put("height", still.getHeight());
+            lens.put("torchAvailable", Boolean.TRUE.equals(info.get(CameraCharacteristics.FLASH_INFO_AVAILABLE)));
             float[] focal = info.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
             float[] apertures = info.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES);
             SizeF physical = info.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
@@ -292,8 +316,42 @@ final class CameraLink implements Closeable {
         CaptureRequest.Builder builder = camera.createCaptureRequest(template);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && cameraRotation != null)
             builder.set(CaptureRequest.SCALER_ROTATE_AND_CROP, cameraRotation);
+        if (template == CameraDevice.TEMPLATE_PREVIEW) {
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+            builder.set(CaptureRequest.FLASH_MODE, torchEnabled
+                    ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
+        }
         builder.addTarget(target);
         return builder.build();
+    }
+
+    /**
+     * Camera2 torch control. Keep the requested state per guest client so a
+     * command arriving while Camera2 is opening is not lost before onOpened().
+     */
+    private void setTorch(Client client, boolean enabled) {
+        if (closed || current != client) return;
+        client.torchRequested = enabled;
+        if (activeClient != client) return;
+        if (enabled && camera != null && !torchAvailable) {
+            client.torchRequested = false;
+            torchEnabled = false;
+            Log.w("iDroidCamera", "Guest requested torch, but this camera has no flash");
+            return;
+        }
+        torchEnabled = enabled;
+        if (camera == null || session == null || reader == null) return;
+        try {
+            session.setRepeatingRequest(
+                    request(CameraDevice.TEMPLATE_PREVIEW, reader.getSurface()), null, handler);
+            Log.i("iDroidCamera", "Torch " + (enabled ? "enabled" : "disabled"));
+        } catch (CameraAccessException | IllegalStateException e) {
+            if (enabled) {
+                torchEnabled = false;
+                client.torchRequested = false;
+            }
+            Log.w("iDroidCamera", "Cannot change torch state", e);
+        }
     }
 
     private void startPreview(Client client, Size[] sizes, CameraCharacteristics info) {
@@ -447,7 +505,10 @@ final class CameraLink implements Closeable {
     }
 
     private void releaseCamera() {
+        if (activeClient != null) activeClient.torchRequested = false;
         activeClient = null;
+        torchEnabled = false;
+        torchAvailable = false;
         if (session != null) { session.close(); session = null; }
         if (camera != null) { camera.close(); camera = null; }
         if (reader != null) { reader.close(); reader = null; }

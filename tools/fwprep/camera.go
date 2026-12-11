@@ -17,6 +17,7 @@ type cameraLens struct {
 	Width, Height                       int
 	PixelSize, FocalLength, LensFNumber *float64
 	HasAutoFocus                        *bool
+	TorchAvailable                      *bool
 }
 
 const cameraProfile = "System/Library/PrivateFrameworks/CMCapture.framework/D27/AVCaptureSession.plist"
@@ -130,6 +131,9 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 			if value != nil {
 				props[key] = *value
 			}
+		}
+		if lens.TorchAvailable != nil {
+			props["TorchAvailable"] = *lens.TorchAvailable
 		}
 		device["iDroidLensProperties"] = props
 		active = append(active, device)
