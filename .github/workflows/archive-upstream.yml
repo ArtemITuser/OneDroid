@@ -52,8 +52,8 @@ jobs:
             exit 0
           fi
 
-          # Archive is a separate catalogue: each source release lives under releases/vX.Y.
-          # This keeps upstream .github/workflows files nested, so they are never activated here.
+          # Каждый официальный исходный снимок хранится в отдельном каталоге.
+          # Вложенные .github/workflows остаются архивными файлами и не запускаются.
           if git ls-remote --exit-code origin refs/heads/archive >/dev/null 2>&1; then
             git fetch origin '+refs/heads/archive:refs/remotes/origin/archive'
             git checkout -B archive refs/remotes/origin/archive
@@ -64,8 +64,8 @@ jobs:
           # Upstream iDroid release archive
 
           Unmodified source snapshots from https://github.com/tiann/iDroid.
-          Each release is stored under `releases/<tag>/`. The `upstream-<tag>`
-          Git tag points to the OneDroid archive commit containing that snapshot.
+          Each release is stored under releases/<tag>/.
+          The upstream-<tag> Git tag points to the OneDroid commit containing that snapshot.
           EOF
             git add ARCHIVE.md
             git commit -m "archive: initialize upstream release archive [skip ci]"
@@ -118,7 +118,7 @@ jobs:
             echo "|---|---|---|---|"
             for version in "${versions[@]}"; do
               source_sha="$(git rev-parse "refs/tags/upstream/${version}^{commit}")"
-              echo "| ${version} | `${source_sha}` | [releases/${version}](releases/${version}) | `upstream-${version}` |"
+              echo "| ${version} | ${source_sha} | releases/${version}/ | upstream-${version} |"
             done
           } > ARCHIVE.md
 
@@ -127,12 +127,15 @@ jobs:
             git commit -m "archive: update upstream release index [skip ci]"
           fi
 
-          # A regular push preserves the archive branch history; no force-pushes.
+          # Обычный push сохраняет историю архивной ветки; force-push не используется.
           git push origin HEAD:refs/heads/archive
 
-          for archive_tag in "${new_tags[@]}"; do
-            git push origin "refs/tags/${archive_tag}"
-            echo "Created archive tag ${archive_tag}."
-          done
+          if [[ ${#new_tags[@]} -gt 0 ]]; then
+            tag_refspecs=()
+            for archive_tag in "${new_tags[@]}"; do
+              tag_refspecs+=("refs/tags/${archive_tag}:refs/tags/${archive_tag}")
+            done
+            git push origin "${tag_refspecs[@]}"
+          fi
 
           echo "Archive is up to date at ${versions[${#versions[@]}-1]}."
