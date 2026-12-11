@@ -259,11 +259,6 @@ static void dispose(CFTypeRef dev) {
   if (arr)
     CFRelease(arr);
 }
-static int stop(CFTypeRef o) {
-  (void)o;
-  return 0;
-}
-struct StreamMethods {
 """
     new_device = """struct DeviceState {
   CFArrayRef streams;
@@ -319,11 +314,6 @@ static void dispose(CFTypeRef dev) {
     device->streams = NULL;
   }
 }
-static int stop(CFTypeRef o) {
-  (void)o;
-  return 0;
-}
-struct StreamMethods {
 """
     edit(p, old_device, new_device)
     edit(p,
@@ -500,7 +490,7 @@ print("OneDroid brand assets are present.")
     (ROOT / "tools/gen_logo.py").write_text(generator, encoding="utf-8", newline="\n")
 
     for file in ROOT.rglob("*"):
-        if not file.is_file() or ".git" in file.parts or "build" in file.parts or "work" in file.parts:
+        if file == ROOT / "tools/onedroid/port_v0_1.py" or not file.is_file() or ".git" in file.parts or "build" in file.parts or "work" in file.parts:
             continue
         try:
             source = file.read_text(encoding="utf-8")
