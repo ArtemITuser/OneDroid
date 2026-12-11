@@ -12,13 +12,13 @@ the upstream project's maintainers.
 - Xiaomi 2510EPC8BG (flourite), Qualcomm SM7635
 - Android 16 / API 36
 - Linux 6.1.157
-- Upstream baseline: iDroid v0.4
+- Main source baseline: iDroid v0.4; upstream v0.5 is archived separately pending a reviewed port
 
 ## Hardware bridge status
 
 | Component | State |
 |---|---|
-| Camera preview / capture | Preserved from upstream v0.4 |
+| Camera preview / capture | Preserved from upstream |
 | Camera torch | Initial Camera2 + guest control bridge; requires on-device verification |
 | Bluetooth LE / Classic | Not implemented yet |
 | Wi-Fi interface in guest iOS | Not implemented; Android outbound network sharing is not a Wi-Fi device |
@@ -27,6 +27,14 @@ the upstream project's maintainers.
 The torch bridge uses the active Camera2 session, advertises availability only when Android
 reports a flash unit, and keeps command state per camera connection. Do not treat it as
 verified until tested on the target phone.
+
+## Upstream release archive
+
+The `archive` branch is reserved for unmodified snapshots of stable upstream iDroid releases.
+A scheduled GitHub Actions workflow checks upstream version tags, advances the branch to the
+latest stable release, and keeps a separate `upstream-vX.Y` tag for each archived version.
+This archive does not overwrite `main`, open pull requests, publish releases, or post
+announcements. The normal OneDroid development line remains on `main`.
 
 ## Build
 
@@ -37,9 +45,10 @@ Ninja. Hardware GPU libraries are built separately as described by the upstream 
 ## Upstream and licensing
 
 - Upstream source: https://github.com/tiann/iDroid
-- Upstream baseline: tag v0.4
+- Upstream archive: branch `archive`, version tags `upstream-v*`
+- Main source baseline: iDroid v0.4 (the v0.5 port is not yet merged into `main`)
 - License: GPL-3.0-or-later (see LICENSE)
 - Original contributors and copyright notices are retained.
 
-OneDroid is an unofficial fork. Its name, Android package (dev.onedroid.panel), icon and
+OneDroid is an unofficial fork. Its name, Android package (`dev.onedroid.panel`), icon and
 boot mark are distinct from the upstream project.
