@@ -101,9 +101,9 @@ func TestCameraInstallAndUpgrade(t *testing.T) {
 			t.Fatalf("missing registry class %s", class)
 		}
 	}
-	devices := got["AVCaptureDevices"].([]any)
+	activeDevices := got["AVCaptureDevices"].([]any)
 	availability := map[string]bool{}
-	for _, entry := range devices {
+	for _, entry := range activeDevices {
 		device := entry.(map[string]any)
 		props := device["iDroidLensProperties"].(map[string]any)
 		available, ok := props["TorchAvailable"].(bool)
