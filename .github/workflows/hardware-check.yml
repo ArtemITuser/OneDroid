@@ -39,7 +39,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/onedroid/classes" "$RUNNER_TEMP/onedroid/gen" "$RUNNER_TEMP/onedroid/dex"
           "$BT/aapt2" compile --dir app/res -o "$RUNNER_TEMP/onedroid/res.zip"
           "$BT/aapt2" link --debug-mode -o "$RUNNER_TEMP/onedroid/base.apk" -I "$JAR" \
-            --manifest app/AndroidManifest.xml --java "$RUNNER_TEMP/onedroid/gen" "$RUNNER_TEMP/onedroid/res.zip"
+            --manifest app/AndroidManifest.xml --java "$RUNNER_TEMP/onedroid/gen" --custom-package dev.idroid.panel "$RUNNER_TEMP/onedroid/res.zip"
           javac --release 8 -Xlint:-options -cp "$JAR" -d "$RUNNER_TEMP/onedroid/classes" \
             $(find app/src "$RUNNER_TEMP/onedroid/gen" -name '*.java')
           "$BT/d8" --lib "$JAR" --min-api 26 --output "$RUNNER_TEMP/onedroid/dex" \
