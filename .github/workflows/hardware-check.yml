@@ -16,6 +16,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: onedroid-hardware-check-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   android-java:
     name: Android Java and resources
@@ -62,6 +66,12 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Check shell script syntax (macOS Bash)
+        run: |
+          set -eu
+          bash --version
+          bash -n scripts/gpu-sources.sh scripts/build-gpu.sh scripts/build-apk.sh scripts/build.sh
+
       - name: Build ISP media-capture provider
         run: |
           set -eu
