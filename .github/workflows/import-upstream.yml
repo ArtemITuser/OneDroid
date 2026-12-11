@@ -1,4 +1,4 @@
-name: Import upstream source and tags
+name: Import iDroid v0.4 source snapshot
 
 on:
   workflow_dispatch:
@@ -14,15 +14,22 @@ jobs:
   import:
     runs-on: ubuntu-latest
     steps:
-      - name: Fetch and import all upstream refs
+      - name: Import source snapshot without upstream workflow files
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          git init source
-          cd source
-          git remote add upstream https://github.com/tiann/iDroid.git
-          git fetch --no-tags upstream main
-          git fetch upstream --tags
+          git init target
+          cd target
           git remote add origin https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git
-          git push --mirror origin
+          git fetch origin main
+          git checkout -b onedroid/v0.1.0 FETCH_HEAD
+          git remote add upstream https://github.com/tiann/iDroid.git
+          git fetch --depth=1 upstream refs/tags/v0.4:refs/tags/upstream-v0.4
+          # Import all v0.4 source files except upstream GitHub Actions workflows.
+          git archive --format=tar upstream-v0.4 $(git ls-tree -r --name-only upstream-v0.4 | grep -v '^.github/workflows/') | tar -xf -
+          git config user.name "OneDroid Import Bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Import iDroid v0.4 source snapshot"
+          git push origin HEAD:refs/heads/onedroid/v0.1.0
