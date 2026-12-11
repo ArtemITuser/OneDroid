@@ -133,6 +133,7 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
   return *out ? 0 : -12784;
 }
 static int start_stream(CFTypeRef stream);
+static int stop_stream(CFTypeRef stream);
 
 static int set(CFTypeRef o, CFStringRef k, CFTypeRef v) {
   if (CFEqual(k, CFSTR("FormatIndex")))
