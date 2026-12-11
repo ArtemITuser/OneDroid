@@ -2,12 +2,15 @@ name: OneDroid hardware bridge checks
 
 on:
   push:
-    branches: [main, onedroid/flashlight-bridge]
+    branches: [main, onedroid/flashlight-bridge, onedroid/v0.5-port]
     paths:
       - "app/**"
-      - "guest/camera/**"
+      - "kernel/**"
+      - "gpu/**"
+      - "guest/**"
       - "tools/fwprep/**"
-      - "scripts/build-camera.sh"
+      - "scripts/**"
+      - "CMakeLists.txt"
       - ".github/workflows/hardware-check.yml"
 
 permissions:

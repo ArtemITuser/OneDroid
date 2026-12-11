@@ -10,6 +10,6 @@
         <intent
             android:action="android.intent.action.VIEW"
             android:targetPackage="dev.onedroid.panel"
-            android:targetClass="dev.onedroid.panel.SettingsActivity" />
+            android:targetClass="dev.idroid.panel.SettingsActivity" />
     </shortcut>
 </shortcuts>

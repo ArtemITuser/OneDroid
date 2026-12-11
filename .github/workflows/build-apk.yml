@@ -3,7 +3,7 @@ name: Build OneDroid APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, onedroid/v0.5-port]
     paths:
       - ".github/workflows/build-apk.yml"
 
@@ -85,8 +85,8 @@ jobs:
 
       - name: Build ikernel and package OneDroid
         env:
-          VERSION_NAME: "0.1.0"
-          VERSION_CODE: "100"
+          VERSION_NAME: "0.5.0-port.1"
+          VERSION_CODE: "501"
         run: |
           set -eu
           scripts/build.sh
@@ -99,7 +99,7 @@ jobs:
       - name: Upload OneDroid APK
         uses: actions/upload-artifact@v4
         with:
-          name: OneDroid-v0.1.0-arm64
+          name: OneDroid-v0.5-port-arm64
           path: build/apk/onedroid.apk
           if-no-files-found: error
           retention-days: 30

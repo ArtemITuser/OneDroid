@@ -12,7 +12,19 @@ the upstream project's maintainers.
 - Xiaomi 2510EPC8BG (flourite), Qualcomm SM7635
 - Android 16 / API 36
 - Linux 6.1.157
-- Main source baseline: iDroid v0.4; upstream v0.5 is archived separately pending a reviewed port
+- Android application ID: `dev.onedroid.panel`
+
+## Source status
+
+- `main` remains the stable OneDroid v0.4-based development line.
+- `onedroid/v0.5-port` is the integration branch for upstream iDroid v0.5.
+- The unmodified upstream releases are stored in the `archive` branch under
+  `releases/vX.Y/`, with `upstream-vX.Y` tags.
+
+The v0.5 port brings upstream work on graphics and GPU handling, audio, motion sensors,
+haptics, Android Back navigation, firmware downloads and kernel compatibility. OneDroid's
+package identity, logo, boot mark and hardware-bridge modifications are kept separate from
+the original project.
 
 ## Hardware bridge status
 
@@ -28,27 +40,25 @@ The torch bridge uses the active Camera2 session, advertises availability only w
 reports a flash unit, and keeps command state per camera connection. Do not treat it as
 verified until tested on the target phone.
 
-## Upstream release archive
-
-The `archive` branch is reserved for unmodified snapshots of stable upstream iDroid releases.
-A scheduled GitHub Actions workflow checks upstream version tags, advances the branch to the
-latest stable release, and keeps a separate `upstream-vX.Y` tag for each archived version.
-This archive does not overwrite `main`, open pull requests, publish releases, or post
-announcements. The normal OneDroid development line remains on `main`.
+Upstream v0.5 still documents iOS reporting Wi-Fi off and no cellular service even when
+outbound Internet sharing works. OneDroid's guest network and cellular bridges remain
+separate work.
 
 ## Build
 
-See docs/building.md for upstream build requirements. The guest camera provider requires
+See [docs/building.md](docs/building.md) for requirements. The guest camera provider requires
 macOS and Xcode; the Android application requires Android SDK 36, NDK 29, Go, CMake and
-Ninja. Hardware GPU libraries are built separately as described by the upstream docs.
+Ninja. Hardware GPU libraries are built separately as described in [gpu/README.md](gpu/README.md).
 
-## Upstream and licensing
+The build uses the upstream GPL-3.0-or-later sources and a OneDroid-specific application ID.
+See [TRADEMARKS.md](TRADEMARKS.md) for branding and [LICENSE](LICENSE) for licensing.
 
-- Upstream source: https://github.com/tiann/iDroid
-- Upstream archive: branch `archive`, version tags `upstream-v*`
-- Main source baseline: iDroid v0.4 (the v0.5 port is not yet merged into `main`)
-- License: GPL-3.0-or-later (see LICENSE)
-- Original contributors and copyright notices are retained.
+## Upstream
 
-OneDroid is an unofficial fork. Its name, Android package (`dev.onedroid.panel`), icon and
-boot mark are distinct from the upstream project.
+- Source: https://github.com/tiann/iDroid
+- Upstream v0.5: https://github.com/tiann/iDroid/releases/tag/v0.5
+- Archive: branch `archive`, tags `upstream-v*`
+- OneDroid's Android application ID: `dev.onedroid.panel`
+
+OneDroid is an unofficial fork and is not affiliated with Apple, Google or the upstream
+project's maintainers.
