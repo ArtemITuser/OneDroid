@@ -17,7 +17,7 @@ type cameraLens struct {
 	Width, Height                       int
 	PixelSize, FocalLength, LensFNumber *float64
 	HasAutoFocus                        *bool
-	TorchAvailable                      *bool
+	TorchAvailable                      *bool `json:"torchAvailable"`
 }
 
 const cameraProfile = "System/Library/PrivateFrameworks/CMCapture.framework/D27/AVCaptureSession.plist"
