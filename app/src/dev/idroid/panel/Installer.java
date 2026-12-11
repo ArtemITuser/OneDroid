@@ -42,8 +42,8 @@ import java.util.zip.ZipInputStream;
  * looks into the inbox when it starts.
  */
 final class Installer {
-    private static final String TAG = "iDroid";
-    static final String ACTION = "dev.idroid.panel.INSTALL";
+    private static final String TAG = "OneDroid";
+    static final String ACTION = "dev.onedroid.panel.INSTALL";
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
 
     private Installer() { }
