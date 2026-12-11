@@ -31,6 +31,7 @@ jobs:
           python -m py_compile tools/onedroid/port_v0_1.py
           git diff --check
           git status --short
+          test -f tools/onedroid/port_v0_1.py
 
       - name: Validate Android manifests and resources
         run: |
