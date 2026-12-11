@@ -345,7 +345,8 @@ static void dispose(CFTypeRef dev) {
 
 def package_and_identity() -> None:
     for file in ROOT.rglob("*"):
-        if file == ROOT / "tools/onedroid/port_v0_1.py" or not file.is_file() or ".git" in file.parts or "build" in file.parts or "work" in file.parts:
+        relative = file.relative_to(ROOT).parts
+        if file == ROOT / "tools/onedroid/port_v0_1.py" or not file.is_file() or ".git" in relative or "build" in relative or "work" in relative:
             continue
         try:
             source = file.read_text(encoding="utf-8")
@@ -490,7 +491,8 @@ print("OneDroid brand assets are present.")
     (ROOT / "tools/gen_logo.py").write_text(generator, encoding="utf-8", newline="\n")
 
     for file in ROOT.rglob("*"):
-        if file == ROOT / "tools/onedroid/port_v0_1.py" or not file.is_file() or ".git" in file.parts or "build" in file.parts or "work" in file.parts:
+        relative = file.relative_to(ROOT).parts
+        if file == ROOT / "tools/onedroid/port_v0_1.py" or not file.is_file() or ".git" in relative or "build" in relative or "work" in relative:
             continue
         try:
             source = file.read_text(encoding="utf-8")
