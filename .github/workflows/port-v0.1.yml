@@ -32,6 +32,7 @@ jobs:
           git diff --check
           git status --short
           test -f tools/onedroid/port_v0_1.py
+          test -f tools/fwprep/camera_test.go
 
       - name: Validate Android manifests and resources
         run: |
