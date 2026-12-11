@@ -1,0 +1,95 @@
+name: Archive upstream iDroid releases
+
+on:
+  # Первый запуск сразу после добавления workflow; далее — тихая периодическая проверка.
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/archive-upstream.yml"
+  schedule:
+    - cron: "17 */12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: archive-upstream-releases
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    name: Mirror stable upstream tags
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out OneDroid
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch and archive upstream releases
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/tiann/iDroid.git
+          git fetch --force upstream '+refs/tags/v*:refs/tags/upstream/v*'
+          git fetch origin --tags
+
+          mapfile -t versions < <(
+            git tag --list 'upstream/v*' \
+              | sed 's#^upstream/##' \
+              | grep -E '^v[0-9]+(\.[0-9]+)*$' \
+              | sort -V
+          )
+
+          if [[ ${#versions[@]} -eq 0 ]]; then
+            echo "No stable upstream version tags found."
+            exit 0
+          fi
+
+          latest_version="${versions[${#versions[@]}-1]}"
+          latest_sha="$(git rev-parse "refs/tags/upstream/${latest_version}^{commit}")"
+
+          echo "Latest upstream release: ${latest_version} (${latest_sha})"
+
+          # Archive branch is a clean upstream mirror, not a copy of OneDroid/main.
+          # The branch advances only by fast-forward; unexpected history rewrites stop the job.
+          if git ls-remote --exit-code origin refs/heads/archive >/dev/null 2>&1; then
+            git fetch origin '+refs/heads/archive:refs/remotes/origin/archive'
+            current_sha="$(git rev-parse refs/remotes/origin/archive)"
+
+            if [[ "${current_sha}" == "${latest_sha}" ]]; then
+              echo "Archive branch is already at ${latest_version}."
+            elif git merge-base --is-ancestor "${current_sha}" "${latest_sha}"; then
+              git push origin "${latest_sha}:refs/heads/archive"
+              echo "Advanced archive branch to ${latest_version}."
+            else
+              echo "::error::Upstream history is not a fast-forward from the archived branch. Refusing to rewrite archive."
+              exit 1
+            fi
+          else
+            git push origin "${latest_sha}:refs/heads/archive"
+            echo "Created archive branch at ${latest_version}."
+          fi
+
+          # Keep an immutable local tag for every stable upstream release.
+          # No GitHub Release, PR, issue, discussion comment or announcement is created.
+          for version in "${versions[@]}"; do
+            archive_tag="upstream-${version}"
+            release_sha="$(git rev-parse "refs/tags/upstream/${version}^{commit}")"
+
+            if git ls-remote --exit-code origin "refs/tags/${archive_tag}" >/dev/null 2>&1; then
+              echo "Already archived: ${archive_tag}"
+              continue
+            fi
+
+            git tag -a "${archive_tag}" "${release_sha}" \
+              -m "Archive upstream tiann/iDroid ${version}"
+            git push origin "refs/tags/${archive_tag}"
+            echo "Saved release tag: ${archive_tag} (${release_sha})"
+          done
