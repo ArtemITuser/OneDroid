@@ -9,9 +9,9 @@ ROOT = Path(__file__).resolve().parents[2]
 def edit(path: str, old: str, new: str) -> None:
     file = ROOT / path
     source = file.read_text(encoding="utf-8")
+    if new in source:
+        return
     if old not in source:
-        if new in source:
-            return
         raise RuntimeError(f"patch anchor not found in {path}: {old[:90]!r}")
     if source.count(old) != 1:
         raise RuntimeError(f"expected one patch anchor in {path}, got {source.count(old)}")
@@ -19,7 +19,9 @@ def edit(path: str, old: str, new: str) -> None:
 
 
 def flashlight_android() -> None:
-    p = "app/src/dev/idroid/panel/CameraLink.java"
+    p = "app/src/dev/onedroid/panel/CameraLink.java"
+    if not (ROOT / p).is_file():
+        p = "app/src/dev/idroid/panel/CameraLink.java"
     edit(p,
          "import java.io.IOException;\nimport java.io.OutputStream;",
          "import java.io.IOException;\nimport java.io.InputStream;\nimport java.io.OutputStream;")
