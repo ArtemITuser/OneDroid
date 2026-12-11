@@ -121,7 +121,7 @@ def flashlight_guest_and_fwprep() -> None:
     p = "tools/fwprep/camera.go"
     edit(p,
          "\tHasAutoFocus                        *bool\n}",
-         "\tHasAutoFocus                        *bool\n\tTorchAvailable                      *bool `json:\\\"torchAvailable\\\"`\n}")
+         "\tHasAutoFocus                        *bool\n\tTorchAvailable                      *bool `json:\"torchAvailable\"`\n}")
     edit(p,
          """\t\tfor key, value := range map[string]*float64{"PixelSize": lens.PixelSize, "FocalLength": lens.FocalLength, "LensFNumber": lens.LensFNumber} {
 \t\t\tif value != nil {
