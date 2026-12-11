@@ -257,19 +257,6 @@ while read -r name url rev; do
         fi
         continue
     fi
-        if [ -d "$p" ]; then
-            if apply "$name" "$dir" "$rev"; then
-                echo "$name: $rev with gpu/patches/$name, in $dir"
-            else
-                status=1
-            fi
-        else
-            git -C "$dir" checkout -q --detach FETCH_HEAD
-            if [ -f "$dir/.gitmodules" ]; then fetch_retry git -C "$dir" submodule update -q --init --depth 1; fi
-            echo "$name: $rev, in $dir"
-        fi
-        continue
-    fi
     if [ ! -d "$p" ]; then
         # Submodules an earlier run left out (their fetch failed after the parent's): fetched now;
         # at their commits already, nothing is fetched.
