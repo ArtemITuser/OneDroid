@@ -1,5 +1,11 @@
 # Upstream iDroid release archive
 
-Unmodified source snapshots from https://github.com/tiann/iDroid.
-Each release is stored under `releases/<tag>/`. The `upstream-<tag>`
-Git tag points to the OneDroid archive commit containing that snapshot.
+Original source: https://github.com/tiann/iDroid
+
+| Release | Upstream commit | Snapshot | Archive tag |
+|---|---|---|---|
+| v0.1 |  | [releases/v0.1](releases/v0.1) |  |
+| v0.2 |  | [releases/v0.2](releases/v0.2) |  |
+| v0.3 |  | [releases/v0.3](releases/v0.3) |  |
+| v0.4 |  | [releases/v0.4](releases/v0.4) |  |
+| v0.5 |  | [releases/v0.5](releases/v0.5) |  |
