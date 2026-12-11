@@ -51,6 +51,20 @@ plain() {
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
         GIT_COMMITTER_NAME=iDroid GIT_COMMITTER_EMAIL=idroid@localhost git "$@"
 }
+# fetch_retry COMMAND...: retry transient upstream HTTP failures without leaving a broken
+# empty worktree behind. Kept compatible with the macOS system Bash 3.2.
+fetch_retry() {
+    local attempt=1 max_attempts=5 delay
+    while [ "$attempt" -le "$max_attempts" ]; do
+        if "$@"; then return 0; fi
+        if [ "$attempt" -eq "$max_attempts" ]; then break; fi
+        delay=$((attempt * 5))
+        echo "upstream fetch failed ($attempt/$max_attempts); retrying in ${delay}s" >&2
+        sleep "$delay"
+        attempt=$((attempt + 1))
+    done
+    return 1
+}
 # A patch without what follows a hunk's line numbers: the name of the function it is in, which
 # depends on the git that wrote it (its diff drivers), not on the change.
 hunks() { sed 's/^\(@@ -[0-9,]* +[0-9,]* @@\).*/\1/'; }
@@ -118,10 +132,10 @@ clean() { [ -z "$(git -C "$1" status --porcelain)" ]; }
 apply() {
     local name=$1 dir=$2 rev=$3 p=$REPO/gpu/patches/$1
     git -C "$dir" cat-file -e "$rev^{commit}" 2>/dev/null ||
-        git -C "$dir" fetch -q --depth 1 origin "$rev" || return 1
+        fetch_retry git -C "$dir" fetch -q --depth 1 origin "$rev" || return 1
     git -C "$dir" checkout -q -B idroid "$rev" || return 1
     if [ -f "$dir/.gitmodules" ]; then
-        git -C "$dir" submodule update -q --init --depth 1 || return 1
+        fetch_retry git -C "$dir" submodule update -q --init --depth 1 || return 1
     fi
     if [ -f "$p/prepare.sh" ]; then
         local said
@@ -206,7 +220,7 @@ while read -r name url rev; do
         mkdir -p "$dir"
         git -C "$dir" init -q
         git -C "$dir" remote add origin "$url"
-        git -C "$dir" fetch -q --depth 1 origin "$rev"
+        fetch_retry git -C "$dir" fetch -q --depth 1 origin "$rev"
         if [ -d "$p" ]; then
             if apply "$name" "$dir" "$rev"; then
                 echo "$name: $rev with gpu/patches/$name, in $dir"
@@ -215,7 +229,43 @@ while read -r name url rev; do
             fi
         else
             git -C "$dir" checkout -q --detach FETCH_HEAD
-            if [ -f "$dir/.gitmodules" ]; then git -C "$dir" submodule update -q --init --depth 1; fi
+            if [ -f "$dir/.gitmodules" ]; then fetch_retry git -C "$dir" submodule update -q --init --depth 1; fi
+            echo "$name: $rev, in $dir"
+        fi
+        continue
+    fi
+    # A previous network failure may have left an initialized repository with no commit.
+    # Finish that fetch on the next run instead of treating the empty worktree as corruption.
+    if ! git -C "$dir" rev-parse --verify HEAD >/dev/null 2>&1; then
+        if ! fetch_retry git -C "$dir" fetch -q --depth 1 origin "$rev"; then
+            echo "$name: could not fetch ${rev:0:7}; will retry on the next run" >&2
+            status=1
+            continue
+        fi
+        if [ -d "$p" ]; then
+            if apply "$name" "$dir" "$rev"; then
+                echo "$name: recovered ${rev:0:7} with gpu/patches/$name"
+            else
+                status=1
+            fi
+        else
+            git -C "$dir" checkout -q --detach FETCH_HEAD
+            if [ -f "$dir/.gitmodules" ]; then
+                fetch_retry git -C "$dir" submodule update -q --init --depth 1 || { status=1; continue; }
+            fi
+            echo "$name: recovered ${rev:0:7}"
+        fi
+        continue
+    fi
+        if [ -d "$p" ]; then
+            if apply "$name" "$dir" "$rev"; then
+                echo "$name: $rev with gpu/patches/$name, in $dir"
+            else
+                status=1
+            fi
+        else
+            git -C "$dir" checkout -q --detach FETCH_HEAD
+            if [ -f "$dir/.gitmodules" ]; then fetch_retry git -C "$dir" submodule update -q --init --depth 1; fi
             echo "$name: $rev, in $dir"
         fi
         continue
