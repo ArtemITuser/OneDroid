@@ -154,6 +154,9 @@ def flashlight_guest_and_fwprep() -> None:
 
     @"SupportedColorSpaces" : @[ @0 ],""")
     edit(p,
+         "static int set(CFTypeRef o, CFStringRef k, CFTypeRef v) {",
+         "static int start_stream(CFTypeRef stream);\nstatic int set(CFTypeRef o, CFStringRef k, CFTypeRef v) {")
+    edit(p,
          """  if (CFEqual(k, CFSTR("FormatIndex")))
     return [(NSNumber *)v intValue] == 0 ? 0 : -12784;
   struct StreamState *state = CMBaseObjectGetDerivedStorage(o);""",
@@ -185,7 +188,13 @@ def flashlight_guest_and_fwprep() -> None:
       state->properties = [[NSMutableDictionary alloc] init];
     state->torchMode = requested;
     state->properties[@"TorchMode"] = @(requested);
+    NSDictionary *enabled = state->properties[@"VideoOutputsEnabled"];
+    BOOL hasOutputs = [enabled[@"PrimaryScaler"] boolValue] || [enabled[@"StillImage"] boolValue];
+    BOOL shouldStart = effective && fd < 0;
+    BOOL shouldStop = !effective && fd >= 0 && !hasOutputs;
     pthread_mutex_unlock(&state->lock);
+    if (shouldStart) return start_stream(o);
+    if (shouldStop) return stop_stream(o);
     return 0;
   }""")
     edit(p,
@@ -226,6 +235,16 @@ def flashlight_guest_and_fwprep() -> None:
   int initialTorchMode = state->torchMode;
   CFRetain(stream);
   pthread_mutex_unlock(&state->lock);
+  dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),""")
+
+    edit(p,
+         """                 ^{
+                   pump(stream, fd, session, outputs, front);
+                 });
+  return 0;""",
+         """                 ^{
+                   pump(stream, fd, session, outputs, front);
+                 });
   if (initialTorchMode == 1) {
     const uint8_t torchOn = 2;
     ssize_t n;
@@ -237,7 +256,7 @@ def flashlight_guest_and_fwprep() -> None:
       return -12780;
     }
   }
-  dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),""")
+  return 0;""")
 
     old_device = """static int device_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
                        CFTypeRef *out) {
