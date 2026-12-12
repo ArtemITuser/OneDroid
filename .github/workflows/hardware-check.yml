@@ -2,16 +2,23 @@ name: OneDroid hardware bridge checks
 
 on:
   push:
-    branches: [main, onedroid/flashlight-bridge]
+    branches: [main, onedroid/flashlight-bridge, onedroid/v0.5-port]
     paths:
       - "app/**"
-      - "guest/camera/**"
+      - "kernel/**"
+      - "gpu/**"
+      - "guest/**"
       - "tools/fwprep/**"
-      - "scripts/build-camera.sh"
+      - "scripts/**"
+      - "CMakeLists.txt"
       - ".github/workflows/hardware-check.yml"
 
 permissions:
   contents: read
+
+concurrency:
+  group: onedroid-hardware-check-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   android-java:
@@ -36,7 +43,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/onedroid/classes" "$RUNNER_TEMP/onedroid/gen" "$RUNNER_TEMP/onedroid/dex"
           "$BT/aapt2" compile --dir app/res -o "$RUNNER_TEMP/onedroid/res.zip"
           "$BT/aapt2" link --debug-mode -o "$RUNNER_TEMP/onedroid/base.apk" -I "$JAR" \
-            --manifest app/AndroidManifest.xml --java "$RUNNER_TEMP/onedroid/gen" "$RUNNER_TEMP/onedroid/res.zip"
+            --manifest app/AndroidManifest.xml --java "$RUNNER_TEMP/onedroid/gen" --custom-package dev.idroid.panel "$RUNNER_TEMP/onedroid/res.zip"
           javac --release 8 -Xlint:-options -cp "$JAR" -d "$RUNNER_TEMP/onedroid/classes" \
             $(find app/src "$RUNNER_TEMP/onedroid/gen" -name '*.java')
           "$BT/d8" --lib "$JAR" --min-api 26 --output "$RUNNER_TEMP/onedroid/dex" \
@@ -59,6 +66,12 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Check shell script syntax (macOS Bash)
+        run: |
+          set -eu
+          bash --version
+          bash -n scripts/gpu-sources.sh scripts/build-gpu.sh scripts/build-apk.sh scripts/build.sh
+
       - name: Build ISP media-capture provider
         run: |
           set -eu

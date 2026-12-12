@@ -3,18 +3,33 @@ name: Build OneDroid APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, onedroid/v0.5-port]
     paths:
       - ".github/workflows/build-apk.yml"
+      - "app/**"
+      - "kernel/**"
+      - "gpu/**"
+      - "guest/**"
+      - "scripts/**"
+      - "tools/fwprep/**"
+      - "CMakeLists.txt"
 
 permissions:
-  contents: read
+  contents: write
+
+# Keep only the newest APK build for this branch; older queued work is obsolete.
+concurrency:
+  group: onedroid-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     name: Build signed OneDroid APK (arm64-v8a)
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 120
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      RVG_COMMITTED_METALLIBS: "1"
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -55,7 +70,8 @@ jobs:
           fi
           cmake --version
           ninja --version
-          xcodebuild -version
+          xcode-select -p
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Set Android environment
         run: |
@@ -66,11 +82,17 @@ jobs:
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_NDK=$SDK/ndk/29.0.14206865" >> "$GITHUB_ENV"
 
+      - name: Check shell script syntax
+        run: |
+          set -eu
+          bash -n scripts/gpu-sources.sh scripts/build-gpu.sh scripts/build-apk.sh scripts/build.sh
+
       - name: Build GPU host, Vulkan Metal bridge and guest bundle
         run: |
           set -eu
           scripts/gpu-sources.sh
           cd work/src/reims-vgpu
+          rustup toolchain install
           rustup target add aarch64-linux-android
           cd ../../..
           scripts/build-gpu.sh lib bundle host
@@ -83,14 +105,43 @@ jobs:
           scripts/build-dns.sh
           scripts/build-installer.sh
 
+      - name: Build Turnip and libadrenotools
+        run: |
+          set -eu
+          brew install meson bison flex glslang
+          python3 -m pip install --user --break-system-packages mako packaging pyyaml
+          PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH" scripts/build-gpu.sh driver
+
+      - name: Restore persistent OneDroid signing key
+        id: signing
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          set -eu
+          mkdir -p build
+          if [ -n "${ANDROID_KEYSTORE:-}" ]; then
+            python3 -c 'import base64, os; encoded = "".join(os.environ["ANDROID_KEYSTORE"].split()); open("build/debug.keystore", "wb").write(base64.b64decode(encoded, validate=True))'
+            keytool -list -keystore build/debug.keystore -storepass android -alias debug >/dev/null
+            echo "mode=persistent" >> "$GITHUB_OUTPUT"
+            echo "::notice::Using the persistent OneDroid signing key."
+          else
+            echo "mode=temporary" >> "$GITHUB_OUTPUT"
+            echo "::warning::ANDROID_KEYSTORE is not configured; this APK will use a disposable debug key."
+          fi
+
       - name: Build ikernel and package OneDroid
         env:
-          VERSION_NAME: "0.1.0"
-          VERSION_CODE: "100"
+          VERSION_NAME: "0.5.0-port.1"
+          VERSION_CODE: "501"
         run: |
           set -eu
           scripts/build.sh
-          scripts/build-apk.sh
+          mkdir -p build
+          scripts/build-apk.sh | tee build/apk.log
+          if grep '^build-apk.sh: no' build/apk.log; then
+            echo "::error::APK is missing one or more requested components."
+            exit 1
+          fi
           unzip -t build/apk/onedroid.apk
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -v 4 build/apk/onedroid.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose build/apk/onedroid.apk
@@ -99,7 +150,30 @@ jobs:
       - name: Upload OneDroid APK
         uses: actions/upload-artifact@v4
         with:
-          name: OneDroid-v0.1.0-arm64
+          name: OneDroid-v0.5-port-arm64
           path: build/apk/onedroid.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish OneDroid preview release
+        if: success() && github.ref == 'refs/heads/onedroid/v0.5-port'
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ github.token }}
+          tag_name: v0.5.0-port.1-build${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: OneDroid v0.5.0-port.1 — Preview build ${{ github.run_number }}
+          draft: false
+          prerelease: true
+          make_latest: false
+          fail_on_unmatched_files: true
+          files: build/apk/onedroid.apk
+          body: |
+            Automated ARM64 preview build from commit ${{ github.sha }}.
+
+            - Signing key: ${{ steps.signing.outputs.mode }}
+            - CI build, APK alignment and signature verification passed.
+            - Not yet validated on the target POCO 2510EPC8BG (flourite).
+            - Guest Wi-Fi radio and cellular modem bridges are not implemented yet.
+
+            This is an experimental pre-release, not a stable version.

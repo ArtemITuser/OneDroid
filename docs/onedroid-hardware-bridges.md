@@ -17,6 +17,36 @@ The capability is advertised from CameraCharacteristics.FLASH_INFO_AVAILABLE, no
 The change still needs Xcode compilation and testing on the target phone, including repeated
 on/off, app backgrounding, camera close, permission denial and a camera without flash.
 
+## Upstream v0.5 networking baseline
+
+The v0.5 port improves BSD socket compatibility (including local datagram behavior,
+`SCM_RIGHTS` descriptor passing, socket options and Network.framework/NECP path handling).
+This makes more guest networking code work over Android's existing outbound connection.
+
+It does **not** create a physical Wi-Fi interface in the guest:
+
+- `kernel/iokit.cpp` publishes an `IONetworkStack` service so configd can initialise
+  network configuration promptly, but does not publish an `IONetworkInterface` or
+  `IOEthernetController` for the phone's radio.
+- `kernel/bsd_net.cpp` reports a compatibility interface named `en0` (index 4, MTU 1500)
+  and a NECP route when the Android host has an IPv4 route. This is synthetic interface
+  metadata, not a packet device or a radio-backed interface.
+- DNS and ordinary outbound sockets can use Android's host-side network path. That does not
+  provide guest Wi-Fi association state, SSID, signal, scanning, or control.
+
+Upstream v0.5 still lists iOS showing Wi-Fi off and no cellular service as a known issue
+even when Internet access through Android works. It also explicitly notes that the guest has
+no cellular modem. The guest Wi-Fi interface and cellular status/data bridges therefore
+remain unimplemented in OneDroid.
+
+## Next network implementation boundary
+
+A real Wi-Fi bridge needs a guest-facing network interface (IOKit service plus BSD
+interface/packet path) connected to a bidirectional host transport. An Android VPN/TUN
+endpoint is one possible host-side transport, subject to explicit user consent and careful
+routing to avoid loops. Static registry properties alone would only change what Settings
+displays; they would not transmit packets or implement scanning/association.
+
 ## Bluetooth
 
 The v0.4 logs show bluetoothd stopping at guest brk instructions; the first captured
