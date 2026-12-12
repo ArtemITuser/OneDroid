@@ -15,7 +15,7 @@ on:
       - "CMakeLists.txt"
 
 permissions:
-  contents: read
+  contents: write
 
 # Keep only the newest APK build for this branch; older queued work is obsolete.
 concurrency:
@@ -112,6 +112,23 @@ jobs:
           python3 -m pip install --user --break-system-packages mako packaging pyyaml
           PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH" scripts/build-gpu.sh driver
 
+      - name: Restore persistent OneDroid signing key
+        id: signing
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          set -eu
+          mkdir -p build
+          if [ -n "${ANDROID_KEYSTORE:-}" ]; then
+            python3 -c 'import base64, os; encoded = "".join(os.environ["ANDROID_KEYSTORE"].split()); open("build/debug.keystore", "wb").write(base64.b64decode(encoded, validate=True))'
+            keytool -list -keystore build/debug.keystore -storepass android -alias debug >/dev/null
+            echo "mode=persistent" >> "$GITHUB_OUTPUT"
+            echo "::notice::Using the persistent OneDroid signing key."
+          else
+            echo "mode=temporary" >> "$GITHUB_OUTPUT"
+            echo "::warning::ANDROID_KEYSTORE is not configured; this APK will use a disposable debug key."
+          fi
+
       - name: Build ikernel and package OneDroid
         env:
           VERSION_NAME: "0.5.0-port.1"
@@ -137,3 +154,26 @@ jobs:
           path: build/apk/onedroid.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish OneDroid preview release
+        if: success() && github.ref == 'refs/heads/onedroid/v0.5-port'
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ github.token }}
+          tag_name: v0.5.0-port.1-build${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: OneDroid v0.5.0-port.1 — Preview build ${{ github.run_number }}
+          draft: false
+          prerelease: true
+          make_latest: false
+          fail_on_unmatched_files: true
+          files: build/apk/onedroid.apk
+          body: |
+            Automated ARM64 preview build from commit ${{ github.sha }}.
+
+            - Signing key: ${{ steps.signing.outputs.mode }}
+            - CI build, APK alignment and signature verification passed.
+            - Not yet validated on the target POCO 2510EPC8BG (flourite).
+            - Guest Wi-Fi radio and cellular modem bridges are not implemented yet.
+
+            This is an experimental pre-release, not a stable version.
