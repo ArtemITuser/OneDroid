@@ -57,6 +57,26 @@ scripts/build-apk.sh
 > builds use your local keystore; if you distribute a modified build, change the app name,
 > package name, and icon as required by [TRADEMARKS.md](../TRADEMARKS.md).
 
+### Persistent signing key for GitHub Actions
+
+The ARM64 preview workflow reads the base64-encoded keystore from the repository Actions
+secret `ANDROID_KEYSTORE`. The current packaging script expects the keystore alias
+`debug` and store/key passwords `android`.
+
+Create a dedicated OneDroid testing key once (do not regenerate it between builds):
+
+```sh
+keytool -genkeypair -keystore onedroid-ci.keystore -storepass android -keypass android \
+  -alias debug -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=OneDroid CI"
+# macOS: add the resulting one-line base64 value as Settings -> Secrets and variables -> Actions -> ANDROID_KEYSTORE
+base64 -i onedroid-ci.keystore | tr -d '\n'
+```
+
+Keep a secure backup of the keystore. When `ANDROID_KEYSTORE` is absent, CI creates a
+temporary debug key; APKs signed by different CI runs cannot update each other without
+uninstalling the previous app. The preview workflow publishes successful builds as
+GitHub pre-releases from `onedroid/v0.5-port`; it does not publish releases from `main`.
+
 ## Deploying from a computer (`scripts/demo.sh`)
 
 ```sh
