@@ -10,3 +10,4 @@ Original source: https://github.com/tiann/iDroid
 | v0.4 | b3ab05524266cb3b4f26c669b700058f646fc706 | releases/v0.4/ | upstream-v0.4 |
 | v0.5 | 45d4d3555579f8559c50af30fed0b27c101c5cef | releases/v0.5/ | upstream-v0.5 |
 | v0.6 | bb5e85dde574eee6d9bfb25d044f6c4ae754efa7 | releases/v0.6/ | upstream-v0.6 |
+| v0.7 | 591e8c96e6943b48b01ecc1bf902623a213bb512 | releases/v0.7/ | upstream-v0.7 |
