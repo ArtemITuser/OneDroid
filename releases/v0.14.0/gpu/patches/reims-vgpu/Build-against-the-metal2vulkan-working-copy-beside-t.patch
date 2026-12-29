@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Wed, 9 Dec 2026 09:19:45 +0800
+Subject: [PATCH] Build against the metal2vulkan working copy beside this one
+
+Point the three metal2vulkan crates at the adjacent working copy from
+scripts/gpu-sources.sh.
+
+Upstream now carries full-width BlockIds throughout. Keep the fault
+report regression test for two live blocks with identical low 32 bits.
+
+iDroid: c4c9bb0
+Upstream-Status: Inappropriate [iDroid's build layout]
+Signed-off-by: ghost <ghost@gmail.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ Cargo.toml                                        | 7 +++++++
+ crates/reims-vgpu-vulkan/src/rt_platform/fault.rs | 8 +++++++-
+ 2 files changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 458ec48d8bae36ab2d1e3b2f66cc475c048b1ad4..05a5f9931e600e5ae28160e3eab64c8513e7717c 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -136,3 +136,10 @@ debug = true
+ 
+ [profile.debugging.package."*"]
+ debug = true
++
++# iDroid: metal2vulkan from the working copy beside this one (work/src/metal2vulkan), the pinned
++# commit with the Android port's changes to the runtime.
++[patch."https://github.com/steelbrain/metal2vulkan"]
++metal2vulkan = { path = "../metal2vulkan/crates/metal2vulkan" }
++metal2vulkan-air = { path = "../metal2vulkan/crates/metal2vulkan-air" }
++metal2vulkan-runtime = { path = "../metal2vulkan/crates/metal2vulkan-runtime" }
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
+index a84854187f4e2bf5c549db47f9bd282cfb1e5c53..b0679157b1c62d42cf31ca81981731e8c89ed09a 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
+@@ -2309,7 +2309,7 @@ mod tests {
+     fn an_exported_block_rt_names_is_joined_to_the_objects_in_it() {
+         let held = [
+             exported(12, ObjectKind::Buffer, 0x1_0000_0005, 0xe0, 0x1000),
+-            exported(14, ObjectKind::Buffer, 0x1_0000_0006, 0, 0x1000),
++            exported(0x1_0000_000c, ObjectKind::Buffer, 0x1_0000_0006, 0, 0x1000),
+             ExportedObject {
+                 gone: true,
+                 ..exported(12, ObjectKind::Texture, 0x1_0000_0007, 0x100, 0x800)
+@@ -2323,6 +2323,12 @@ mod tests {
+              live object of the tables"
+         );
+         assert_eq!(exports_text(&[], &held), "");
++        // This block and block 12 have the same low word.
++        assert_eq!(
++            exports_text(&[0x1_0000_000c], &held),
++            "; export block 4294967308 holds buffer 0x100000006 of context 3 (Private, length \
++             0x1000, at offset 0x0 in it)"
++        );
+     }
+ 
+     /// An access is rounded down to its precision; one inside a live buffer names it, its
