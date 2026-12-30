@@ -1,0 +1,4 @@
+Upstream repository: https://github.com/tiann/iDroid
+Upstream tag: v0.14.1
+Upstream commit: 98d6e2f2e02f0b9f2dd439477de68e1fd08344b9
+Snapshot path: releases/v0.14.1/
