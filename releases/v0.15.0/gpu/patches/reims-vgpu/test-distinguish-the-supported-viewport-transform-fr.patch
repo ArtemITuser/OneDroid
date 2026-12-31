@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E6=9E=AB=E7=A7=8B=E7=A7=8B=E7=A7=8B=E7=A7=8B=E7=A7=8B?=
+ <cnmsgkqing@hotmail.com>
+Date: Thu, 17 Dec 2026 10:39:35 +0000
+Subject: [PATCH] test: distinguish the supported viewport transform from
+ disabled coordinates
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The enabled transform is now local to the guest. Verify that setting
+it again after a viewport leaves the origin, extent and depth range
+on the wire unchanged, on both ordinary and parallel encoders. The
+disabled case fails the buffer before the decoder sees any commands.
+
+Signed-off-by: 枫秋秋秋秋秋 <cnmsgkqing@hotmail.com>
+Upstream-Status: Pending
+Signed-off-by: FengQiuFQ <251616687+FengQiuFQ@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ guest/bundle/tests/shell_tests.mm | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
+index e598e6af9d2781d47bc83ae986cfe1cc51ef3dce..d22d0dd8b87c134eca8431ed018439bdf192f8e8 100644
+--- a/guest/bundle/tests/shell_tests.mm
++++ b/guest/bundle/tests/shell_tests.mm
+@@ -14524,7 +14524,8 @@ void test_viewport_transform_selector()
+ 				CHECK(enc != nil);
+ 				// No respondsToSelector guard: removing the actual method must reproduce the exception.
+ 				setTransform(enc, transform, YES);
+-				[enc setViewport:(MTLViewport){1, 1, 2, 2, 0, 1}];
++				[enc setViewport:(MTLViewport){1, 1, 2, 2, 0.25, 0.75}];
++				setTransform(enc, transform, YES);
+ 				[enc setScissorRect:(MTLScissorRect){1, 1, 2, 2}];
+ 				if (disabled && !afterDraw)
+ 					setTransform(enc, transform, NO);
+@@ -14602,6 +14603,10 @@ void test_viewport_transform_selector()
+ 				size_t bodyLen = 0;
+ 				CHECK(walk.next(&tag, &len, &body, &bodyLen));
+ 				if (tag == RGFX_OP_RENDER_SET_VIEWPORT) {
++					const double expected[] = {1, 1, 2, 2, 0.25, 0.75};
++					static_assert(sizeof(expected) == sizeof(RgfxOpViewport));
++					CHECK(bodyLen >= sizeof(expected));
++					CHECK(std::memcmp(body, expected, sizeof(expected)) == 0);
+ 					viewports++;
+ 				} else if (tag == RGFX_OP_RENDER_SET_SCISSOR_RECT) {
+ 					scissors++;

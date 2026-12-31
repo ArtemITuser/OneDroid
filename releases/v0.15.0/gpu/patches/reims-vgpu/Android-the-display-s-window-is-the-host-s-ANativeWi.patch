@@ -1,0 +1,924 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Wed, 9 Dec 2026 09:19:45 +0800
+Subject: [PATCH] Android: the display's window is the host's ANativeWindow
+
+Android has no window system the library opens a window through. The host gives it the window
+(rvg_android_set_native_window, before the device is made): display 0 draws into a Vulkan
+swapchain over it (VK_KHR_android_surface) on a render thread of the library's, with no UI
+thread and no input.
+
+What the swapchain takes of Android's surfaces:
+- R8G8B8A8_UNORM where the surface offers no B8G8R8A8_UNORM, the drawable's texture of the pixel
+  format rt holds in it;
+- FIFO whatever the surface offers: the window is a buffer queue the host consumes itself;
+- no image beyond the surface's least, each being a buffer of the host's window.
+
+iDroid: c4c9bb0
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/reims-vgpu-c/include/reims_vgpu.h      |  39 ++
+ crates/reims-vgpu-c/src/window.rs             |  52 +++
+ crates/reims-vgpu-vulkan/src/os.rs            |   5 +-
+ crates/reims-vgpu-vulkan/src/os/linux.rs      |   8 +
+ crates/reims-vgpu-vulkan/src/os/wsi.rs        |  21 +-
+ .../src/rt_platform/swapchain.rs              |  11 +-
+ .../src/rt_platform/texture.rs                |   1 +
+ crates/reims-vgpu-vulkan/src/swapchain.rs     |  62 ++-
+ crates/reims-vgpu-window/src/lib.rs           |  15 +-
+ crates/reims-vgpu-window/src/native.rs        |  12 +
+ .../reims-vgpu-window/src/native/android.rs   | 385 ++++++++++++++++++
+ crates/reims-vgpu-window/src/present.rs       |   4 +-
+ crates/reims-vgpu-window/src/surface.rs       |   5 +-
+ crates/reims-vgpu/src/lib.rs                  |   5 +
+ docs/api.md                                   |   2 +
+ 15 files changed, 607 insertions(+), 20 deletions(-)
+ create mode 100644 crates/reims-vgpu-window/src/native/android.rs
+
+diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
+index bcfa76b63fdae4336149b2d79900485b232740f7..3d870a9cbf915712ee31f4ce33c6242f3b7ef616 100644
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -1032,6 +1032,45 @@ size_t rvg_awdl_receive(RvgAwdl *awdl, uint8_t *buf, size_t cap);
+ // A new Bluetooth device, as the controller comes out of power-on. Refusals:
+ // RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, an address of all zeros, an identity that
+ // is neither all zeros nor a static random address). Calls back: never.
++
++// On Android, gives the library the window the device's display is drawn into: `a_native_window`,
++// an ANativeWindow* (android/native_window.h: an AImageReader's, whose images then reach the host
++// as AHardwareBuffers, or a Surface's), or NULL for none. Android has no window system the library
++// opens a window through, so the window of a device made with RvgGraphicsDeviceConfig's `window`
++// is this one: the host calls it before rvg_graphics_device_create. The library takes a reference
++// of its own to the window (ANativeWindow_acquire). The device's display 0 takes the window at the
++// create, and what the display shows (its scanout, or the surface a PRESENT_SURFACE shows) is
++// drawn into a Vulkan swapchain over it (VK_KHR_android_surface) on the GPU, by the library's
++// thread reims-vgpu.window: one draw for the presents shown since its last, and, while the display
++// shows a scanout the guest set, one at each of its refreshes; a surface shown is not drawn again
++// until the next present. Its images are R8G8B8A8_UNORM where the window's surface offers no
++// B8G8R8A8_UNORM, presented FIFO, each the size of the window (ANativeWindow_getWidth and
++// ANativeWindow_getHeight), which is also the mode the display offers its guest, its width rounded
++// down to a multiple of 16 and its height to even. That thread makes every call into the window
++// but the reads of its size, inside the Vulkan driver (its buffers' dequeue and queue): no one
++// else may be the window's producer while the device lives. A draw waits for a buffer of the
++// window for up to 33 ms at a time, and is tried again until one comes: a consumer that gives none
++// back holds up that thread alone, never the guest's presents. The library lets its reference go
++// (ANativeWindow_release) on that thread once the device is released and its swapchain and surface
++// are destroyed, soon after rvg_graphics_device_release returns, which waits for neither; the host
++// keeps what the window is of (its AImageReader) alive until the release has returned. A device
++// made later needs a window given again. A window given that no device took is let go at the next
++// call. The window takes no input: no function of RvgWindowCallbacks is called. Where none was
++// given, the device of a `window` opens none, and says so once on stderr (`reims-vgpu: no window:
++// ...`).
++//
++// On any other OS it does nothing. Calls back: never.
++//
++// # Safety
++// `a_native_window` is NULL or a live ANativeWindow.
++void rvg_android_set_native_window(void *a_native_window);
++
++// A new Bluetooth device, as the controller comes out of power-on, linked to the Bluetooth
++// sharing arbiter where the host gives bytes_waiting and the arbiter runs. Its config and
++// callbacks are read before the table is the library's: a struct_size refusal runs no destroy,
++// and a later refusal runs it. Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer,
++// an address of all zeros, an identity that is neither all zeros nor a static random address),
++// RVG_ERR_UNSUPPORTED. Calls back: never, but a refusal's destroy.
+ //
+ // # Safety
+ // `config` is NULL or a live config; `device` is NULL or writable.
+diff --git a/crates/reims-vgpu-c/src/window.rs b/crates/reims-vgpu-c/src/window.rs
+index 9fbd52703e1bf931be01d257eb1937378e577bcc..5eb254caae0924f44a179a4743c4c1dafa1f74de 100644
+--- a/crates/reims-vgpu-c/src/window.rs
++++ b/crates/reims-vgpu-c/src/window.rs
+@@ -4,6 +4,9 @@
+ //! A window's callbacks run one at a time across every window of the process: on macOS on the
+ //! process's main thread, where AppKit runs, and on Linux on the library's thread
+ //! `reims-vgpu.ui`. Each calls the host's function under `ffi::host_call`.
++//!
++//! On Android the window is the host's own, which it gives the library
++//! (`rvg_android_set_native_window`), and no callback of a window's is called.
+ 
+ use std::ffi::c_void;
+ use std::sync::Arc;
+@@ -329,5 +332,54 @@ pub(crate) fn window_callbacks(c: &RvgWindowCallbacks) -> WindowCallbacks {
+     }
+ }
+ 
++/// The library's take of the host's `ANativeWindow` (`reims-vgpu-window`'s `native/android.rs`).
++#[cfg(target_os = "android")]
++use reims_vgpu::set_android_native_window as set_native_window;
++
++/// The host's `ANativeWindow` on an OS that is not Android: nothing is taken of it.
++///
++/// # Safety
++/// None: `window` is not read.
++#[cfg(not(target_os = "android"))]
++unsafe fn set_native_window(_window: *mut c_void) {}
++
++/// On Android, gives the library the window the device's display is drawn into: `a_native_window`,
++/// an ANativeWindow* (android/native_window.h: an AImageReader's, whose images then reach the host
++/// as AHardwareBuffers, or a Surface's), or NULL for none. Android has no window system the library
++/// opens a window through, so the window of a device made with RvgGraphicsDeviceConfig's `window`
++/// is this one: the host calls it before rvg_graphics_device_create. The library takes a reference
++/// of its own to the window (ANativeWindow_acquire). The device's display 0 takes the window at the
++/// create, and what the display shows (its scanout, or the surface a PRESENT_SURFACE shows) is
++/// drawn into a Vulkan swapchain over it (VK_KHR_android_surface) on the GPU, by the library's
++/// thread reims-vgpu.window: one draw for the presents shown since its last, and, while the display
++/// shows a scanout the guest set, one at each of its refreshes; a surface shown is not drawn again
++/// until the next present. Its images are R8G8B8A8_UNORM where the window's surface offers no
++/// B8G8R8A8_UNORM, presented FIFO, each the size of the window (ANativeWindow_getWidth and
++/// ANativeWindow_getHeight), which is also the mode the display offers its guest, its width rounded
++/// down to a multiple of 16 and its height to even. That thread makes every call into the window
++/// but the reads of its size, inside the Vulkan driver (its buffers' dequeue and queue): no one
++/// else may be the window's producer while the device lives. A draw waits for a buffer of the
++/// window for up to 33 ms at a time, and is tried again until one comes: a consumer that gives none
++/// back holds up that thread alone, never the guest's presents. The library lets its reference go
++/// (ANativeWindow_release) on that thread once the device is released and its swapchain and surface
++/// are destroyed, soon after rvg_graphics_device_release returns, which waits for neither; the host
++/// keeps what the window is of (its AImageReader) alive until the release has returned. A device
++/// made later needs a window given again. A window given that no device took is let go at the next
++/// call. The window takes no input: no function of RvgWindowCallbacks is called. Where none was
++/// given, the device of a `window` opens none, and says so once on stderr (`reims-vgpu: no window:
++/// ...`).
++///
++/// On any other OS it does nothing. Calls back: never.
++///
++/// # Safety
++/// `a_native_window` is NULL or a live ANativeWindow.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rvg_android_set_native_window(a_native_window: *mut c_void) {
++    ffi::export(|| {
++        // SAFETY: the caller's contract.
++        unsafe { set_native_window(a_native_window) };
++    })
++}
++
+ #[cfg(test)]
+ mod tests;
+diff --git a/crates/reims-vgpu-vulkan/src/os.rs b/crates/reims-vgpu-vulkan/src/os.rs
+index a5021c47a8d8ac339574e311a06ccca1d334eb90..1ec23653a05e23ef05434b105fd73a9ebd428126 100644
+--- a/crates/reims-vgpu-vulkan/src/os.rs
++++ b/crates/reims-vgpu-vulkan/src/os.rs
+@@ -227,7 +227,10 @@ pub use macos::msg;
+ pub(crate) use wsi::seen;
+ /// The window system's extensions of the rt platform's instance and device
+ /// (`crate::rt_platform::device`).
+-pub(crate) use wsi::{PRESENT_WAIT, rt_instance_extensions, rt_present_fences};
++pub(crate) use wsi::{
++    PRESENT_WAIT, WINDOW_SPARE_IMAGES, WINDOW_TAKES_MAILBOX, rt_instance_extensions,
++    rt_present_fences,
++};
+ 
+ /// The rt platform's instance with `extensions`: on macOS with the Vulkan driver the platform
+ /// runs there, Mesa's KosmicKrisp, which the process loads (`os/macos/rt_driver.rs`); elsewhere
+diff --git a/crates/reims-vgpu-vulkan/src/os/linux.rs b/crates/reims-vgpu-vulkan/src/os/linux.rs
+index c64949a4f1bb8eb6d862a19988f844f0d780bfb4..23f024a1ad884cf223aaf08e1661a3140aff0097 100644
+--- a/crates/reims-vgpu-vulkan/src/os/linux.rs
++++ b/crates/reims-vgpu-vulkan/src/os/linux.rs
+@@ -55,12 +55,20 @@ pub(crate) use vm::tests::{PAGE, mapped, writable};
+ /// The instance's surface extensions a display's window may present over, besides
+ /// `VK_KHR_surface`, each asked for where the loader lists it (`crate::os`'s `wsi`): Wayland's,
+ /// XCB's and Xlib's, so a window opens over whichever the window library picks.
++#[cfg(not(target_os = "android"))]
+ pub(crate) const WINDOW_SURFACE_EXTENSIONS: [&CStr; 3] = [
+     ash::khr::wayland_surface::NAME,
+     ash::khr::xcb_surface::NAME,
+     ash::khr::xlib_surface::NAME,
+ ];
+ 
++/// The instance's surface extension a display's window presents over on Android, besides
++/// `VK_KHR_surface`, asked for where the loader lists it (`crate::os`'s `wsi`):
++/// `VK_KHR_android_surface`, a surface of the `ANativeWindow` the host gives the library
++/// (reims-vgpu-window's `native/android.rs`).
++#[cfg(target_os = "android")]
++pub(crate) const WINDOW_SURFACE_EXTENSIONS: [&CStr; 1] = [ash::khr::android_surface::NAME];
++
+ /// Whether a display's window waits no longer for its frames than it must: with FIFO its queue of
+ /// frames is kept short (`crate::swapchain`'s module doc, "The queue in FIFO"), and a window of a
+ /// new size waits for none of the old size's.
+diff --git a/crates/reims-vgpu-vulkan/src/os/wsi.rs b/crates/reims-vgpu-vulkan/src/os/wsi.rs
+index cd2e2f153af77ef0b2945cefe1f1949769885c35..7eb3e2e42d06ed74be456bc80507da4440d0d228 100644
+--- a/crates/reims-vgpu-vulkan/src/os/wsi.rs
++++ b/crates/reims-vgpu-vulkan/src/os/wsi.rs
+@@ -6,9 +6,13 @@
+ //! The instance takes each of the OS's surface extensions the loader lists (`crate::os`'s
+ //! `WINDOW_SURFACE_EXTENSIONS`: on Linux Wayland's, XCB's and Xlib's, so a window opens over
+ //! whichever the window library picks; on Windows `VK_KHR_win32_surface`; on macOS
+-//! `VK_EXT_metal_surface`, over a window's `CAMetalLayer`) ([`rt_instance_extensions`]);
++//! `VK_EXT_metal_surface`, over a window's `CAMetalLayer`; on Android `VK_KHR_android_surface`,
++//! over the host's `ANativeWindow`) ([`rt_instance_extensions`]);
+ //! `VK_KHR_surface` and the device's `VK_KHR_swapchain` are rt's floor's.
+ //!
++//! **On Android** the present mode is FIFO ([`WINDOW_TAKES_MAILBOX`]), and a swapchain asks for
++//! no image beyond its surface's least ([`WINDOW_SPARE_IMAGES`]).
++//!
+ //! **Present fences.** The device also takes `VK_KHR_swapchain_maintenance1` (or, where a device
+ //! lists only that, `VK_EXT_swapchain_maintenance1`), and the instance its surface counterpart
+ //! and `VK_KHR_get_surface_capabilities2`, where the device and the loader list them
+@@ -27,6 +31,21 @@ use crate::device_choice::{DrmNodes, Seen};
+ 
+ use super::host_os::WINDOW_SURFACE_EXTENSIONS;
+ 
++/// Whether a window's swapchain presents with MAILBOX where its surface offers it
++/// (`crate::swapchain`'s `present_mode`): on every OS but Android. A window there is the host's
++/// own `ANativeWindow` (reims-vgpu-window's `native/android.rs`), a buffer queue the host
++/// consumes itself: FIFO hands the host every image presented, in order, and a draw waits for
++/// the host to give a buffer back, where MAILBOX has the queue drop an image the host has not
++/// taken yet for the next one, and keeps one buffer more.
++pub(crate) const WINDOW_TAKES_MAILBOX: bool = cfg!(not(target_os = "android"));
++
++/// How many images a window's swapchain asks for beyond its surface's least
++/// (`rt_platform/swapchain.rs`'s `make`): one, so that a take of an image does not wait on the
++/// driver's own use of the least, on every OS but Android, where it asks for none. There the
++/// least already counts the buffers the window's consumer keeps and one for the application, and
++/// each image more is a buffer more of the host's window, the size of its display.
++pub(crate) const WINDOW_SPARE_IMAGES: u32 = if cfg!(target_os = "android") { 0 } else { 1 };
++
+ /// The device extensions that give present fences, preferred first, each with the instance
+ /// extension it requires beside `VK_KHR_get_surface_capabilities2`.
+ const PRESENT_FENCES: [(&CStr, &CStr); 2] = [
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
+index 63a93751f5a1f1efc068b24733f6386d1ebdc899..f3ca7a2006a6c7bf61fd32de6e97e0e2b341d2dd 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
+@@ -1583,7 +1583,11 @@ impl RtSwapchain {
+                 "the window's surface has no pixels for now".to_owned(),
+             ))
+         })?;
+-        let count = images_for(&caps, shows_newest(self.mode), cfg!(windows));
++        let count = if crate::os::WINDOW_SPARE_IMAGES == 0 {
++            caps.min_image_count
++        } else {
++            images_for(&caps, shows_newest(self.mode), cfg!(windows))
++        };
+         let usage = image_usage(&caps);
+         let alpha = if (caps.supported_composite_alpha).contains(vk::CompositeAlphaFlagsKHR::OPAQUE)
+         {
+@@ -1625,8 +1629,9 @@ impl RtSwapchain {
+             let mode = present_mode_name(self.mode);
+             log::info!(
+                 target: TARGET,
+-                "a window's swapchain presents with {mode}, {} images ({count} asked for)",
+-                images.len()
++                "a window's swapchain presents with {mode}, {} images ({count} asked for) of {}",
++                images.len(),
++                self.format.as_raw()
+             );
+         }
+         self.turn.begin(self.presents.made);
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
+index 8e1fffd261067a4b432d51cf26a46ca2fc06bfc8..355069a345982ed6dc15994ba72b3b0312f87822 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
+@@ -1119,6 +1119,7 @@ pub(super) fn drawable_descriptor(
+     height: u32,
+ ) -> rt::TextureDescriptor {
+     let pixel_format = match format {
++        vk::Format::R8G8B8A8_UNORM => rt::PixelFormat::RGBA8Unorm,
+         vk::Format::A2R10G10B10_UNORM_PACK32 => rt::PixelFormat::BGR10A2Unorm,
+         vk::Format::A2B10G10R10_UNORM_PACK32 => rt::PixelFormat::RGB10A2Unorm,
+         _ => rt::PixelFormat::BGRA8Unorm,
+diff --git a/crates/reims-vgpu-vulkan/src/swapchain.rs b/crates/reims-vgpu-vulkan/src/swapchain.rs
+index 80d31cf02c5e6fd8e1db9691b2e669ebceb1ab19..f752a5a02e51ce1c3135c17f8b4ed214a11738ce 100644
+--- a/crates/reims-vgpu-vulkan/src/swapchain.rs
++++ b/crates/reims-vgpu-vulkan/src/swapchain.rs
+@@ -1,10 +1,11 @@
+-//! What a display window's swapchain takes of the window system's rules, on Linux, Windows and
+-//! macOS: the surface's format, the present mode and the images asked for, the size, the take of
+-//! an image, the remake, the retired swapchains and the one lock over the window system's calls.
+-//! The rt platform's swapchain (`crate::rt_platform::swapchain`) presents through them. The
+-//! surface is the window's: on Linux SDL's (Wayland's or X11's), on Windows SDL's
++//! What a display window's swapchain takes of the window system's rules, on Linux, Windows,
++//! macOS and Android: the surface's format, the present mode and the images asked for, the size,
++//! the take of an image, the remake, the retired swapchains and the one lock over the window
++//! system's calls. The rt platform's swapchain (`crate::rt_platform::swapchain`) presents through
++//! them. The surface is the window's: on Linux SDL's (Wayland's or X11's), on Windows SDL's
+ //! (`VK_KHR_win32_surface`), on macOS one over the window's `CAMetalLayer`
+-//! (`VK_EXT_metal_surface`).
++//! (`VK_EXT_metal_surface`), on Android one over the `ANativeWindow` the host gives
++//! (`VK_KHR_android_surface`).
+ //!
+ //! **Making it.** The presenting queue's family must present to the surface, which must offer one
+ //! of [`FORMATS`] in `SRGB_NONLINEAR` ([`COLOR_SPACE`]): the format the display draws into, the
+@@ -274,8 +275,9 @@ const WINDOWS_FIFO_IMAGES: u32 = 2;
+ 
+ /// The formats the display draws into, the one it would rather have first (the module doc, "Making
+ /// it"): each has a `MTLPixelFormat` of its bytes, `BGRA8Unorm`, `BGR10A2Unorm` and `RGB10A2Unorm`.
+-pub(crate) const FORMATS: [vk::Format; 3] = [
++pub(crate) const FORMATS: [vk::Format; 4] = [
+     vk::Format::B8G8R8A8_UNORM,
++    vk::Format::R8G8B8A8_UNORM,
+     vk::Format::A2R10G10B10_UNORM_PACK32,
+     vk::Format::A2B10G10R10_UNORM_PACK32,
+ ];
+@@ -824,7 +826,10 @@ pub(crate) fn present_mode_name(mode: vk::PresentModeKHR) -> &'static str {
+ /// where offered, else FIFO_LATEST_READY where offered on a device that enabled its feature
+ /// (`latest_ready`), else FIFO, which every surface offers.
+ pub(crate) fn present_mode(modes: &[vk::PresentModeKHR], latest_ready: bool) -> vk::PresentModeKHR {
+-    if modes.contains(&vk::PresentModeKHR::MAILBOX) {
++    if !crate::os::WINDOW_TAKES_MAILBOX {
++        // The Android host consumes every frame, including when FIFO_LATEST_READY is offered.
++        vk::PresentModeKHR::FIFO
++    } else if modes.contains(&vk::PresentModeKHR::MAILBOX) {
+         vk::PresentModeKHR::MAILBOX
+     } else if latest_ready && modes.contains(&FIFO_LATEST_READY) {
+         FIFO_LATEST_READY
+@@ -972,6 +977,10 @@ mod tests {
+     fn mailbox_is_taken_where_offered_then_fifo_latest_ready_then_fifo() {
+         use vk::PresentModeKHR as M;
+         const LATEST: M = FIFO_LATEST_READY;
++        if !crate::os::WINDOW_TAKES_MAILBOX {
++            assert!(present_mode(&[M::MAILBOX, M::FIFO, LATEST], true) == M::FIFO);
++            return;
++        }
+         for latest_ready in [false, true] {
+             let of = |modes: &[M]| present_mode_name(present_mode(modes, latest_ready));
+             assert_eq!(of(&[M::IMMEDIATE, LATEST, M::FIFO, M::MAILBOX]), "MAILBOX");
+@@ -984,6 +993,43 @@ mod tests {
+         assert!(shows_newest(M::MAILBOX) && shows_newest(LATEST) && !shows_newest(M::FIFO));
+     }
+ 
++    /// A swapchain takes BGRA8 where its surface offers it in sRGB's colour space, and RGBA8
++    /// where it offers that and no BGRA8, as Android's surfaces do; none of another colour
++    /// space, nor of another format
++    #[test]
++    fn a_surface_without_bgra8_gives_rgba8() {
++        use vk::Format as F;
++        let srgb = |format| vk::SurfaceFormatKHR {
++            format,
++            color_space: COLOR_SPACE,
++        };
++        let taken = |offered: &[vk::SurfaceFormatKHR]| format_of(offered).map(F::as_raw);
++        let (bgra, rgba) = (F::B8G8R8A8_UNORM.as_raw(), F::R8G8B8A8_UNORM.as_raw());
++        assert_eq!(
++            taken(&[srgb(F::R8G8B8A8_UNORM), srgb(F::B8G8R8A8_UNORM)]),
++            Some(bgra)
++        );
++        assert_eq!(
++            taken(&[
++                srgb(F::R8G8B8A8_UNORM),
++                srgb(F::R8G8B8A8_SRGB),
++                srgb(F::R5G6B5_UNORM_PACK16)
++            ]),
++            Some(rgba),
++            "Android's"
++        );
++        assert_eq!(
++            taken(&[srgb(F::R8G8B8A8_SRGB), srgb(F::B8G8R8A8_SRGB)]),
++            None
++        );
++        let p3 = vk::SurfaceFormatKHR {
++            format: F::R8G8B8A8_UNORM,
++            color_space: vk::ColorSpaceKHR::DISPLAY_P3_NONLINEAR_EXT,
++        };
++        assert_eq!(taken(&[p3]), None, "another colour space");
++        assert_eq!(taken(&[]), None);
++    }
++
+     /// The images take the input attachment usage where the surface lists it, and not where it
+     /// does not; never a usage the surface does not list, nor one the swapchain does not ask
+     #[test]
+diff --git a/crates/reims-vgpu-window/src/lib.rs b/crates/reims-vgpu-window/src/lib.rs
+index 887d49eb38bcdcb0af849e6f2207697d13bb59a1..7c9764e942b6e0b859e2f655c58215e807ca3ae9 100644
+--- a/crates/reims-vgpu-window/src/lib.rs
++++ b/crates/reims-vgpu-window/src/lib.rs
+@@ -4,7 +4,9 @@
+ //! on Linux and Windows an SDL3 window per display, on Wayland or X11, or Win32, whose Vulkan
+ //! swapchain the frame is drawn into the same way, on the runtime's own device. On macOS's Vulkan platform the frame goes
+ //! into a Vulkan swapchain over the window's `CAMetalLayer` likewise, through the same presenter
+-//! (`present`).
++//! (`present`). On Android the window is the host's: an `ANativeWindow` it gives the library
++//! before it makes the device ([`set_native_window`]), which the frame is drawn into through a
++//! Vulkan swapchain over it, by the same presenter, and which takes no input.
+ //!
+ //! What the window does for the person at the host is listed in `features.md`, next to this
+ //! crate's manifest: each entry there is deliberate, and names the test that holds it.
+@@ -14,7 +16,8 @@
+ //! and gives it a [`FrameSink`] that presents the display's current frame in it. On macOS
+ //! the window opens once the process's main thread runs its run loop, as QEMU's does under
+ //! `-display none`: nothing here waits for the main thread. On Linux and Windows it opens on the
+-//! library's UI thread, and the process's main thread is never used.
++//! library's UI thread, and the process's main thread is never used. On Android nothing opens:
++//! the window's render thread starts over the host's `ANativeWindow`.
+ //!
+ //! Modules:
+ //! - what a window decides, with no AppKit in it, each unit-tested: [`geometry`] (the image's
+@@ -54,7 +57,7 @@ pub mod awake;
+ pub mod beyond;
+ mod close;
+ pub mod config;
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "android"))]
+ pub mod direct;
+ pub mod env;
+ pub mod game;
+@@ -80,6 +83,8 @@ pub(crate) mod drag_out;
+ // The files of the drags of an X server and a Wayland compositor, tested on every host.
+ #[cfg(any(target_os = "linux", test))]
+ mod drag_uri;
++// Android renders to the host's ANativeWindow and has no desktop icon decoder.
++#[cfg(not(target_os = "android"))]
+ mod icon;
+ mod input;
+ pub mod keymap;
+@@ -126,6 +131,10 @@ pub use config::{
+ };
+ pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, ImagePlace, PixelRect, Window};
+ pub use keys::{guest_resumed, guest_started};
++/// On Android, the host's `ANativeWindow` for the window of the next display that opens one
++/// (`native/android.rs`).
++#[cfg(target_os = "android")]
++pub use native::set_native_window;
+ pub use present::{Drawn, Look, PresentTimes, Presenter, Screened, VulkanTarget, WindowSystem};
+ pub use screens::HostScreen;
+ pub use touch::{HALF_HEIGHT as TOUCH_HALF_HEIGHT, HALF_WIDTH as TOUCH_HALF_WIDTH};
+diff --git a/crates/reims-vgpu-window/src/native.rs b/crates/reims-vgpu-window/src/native.rs
+index c8ed4021a244e7c9ac4c399721c52b9370e4d862..ffa7c00090a88175299868ee9f61548d9ab3f667 100644
+--- a/crates/reims-vgpu-window/src/native.rs
++++ b/crates/reims-vgpu-window/src/native.rs
+@@ -9,7 +9,12 @@
+ //!   the SDL thread's side in `native/sdl_thread/sdl.rs`, and what each OS adds in its own file
+ //!   (`native/linux.rs`: the window system the windows open through, and the GPU a Wayland
+ //!   compositor composites on; `native/windows.rs`).
++//! - **Android** (`native/android.rs`): the `ANativeWindow` the host gives the library
++//!   ([`set_native_window`]), which a render thread of the library's draws into through a Vulkan
++//!   swapchain over it; no UI thread, and no input.
+ 
++#[cfg(target_os = "android")]
++mod android;
+ #[cfg(target_os = "linux")]
+ mod linux;
+ #[cfg(target_os = "macos")]
+@@ -33,6 +38,13 @@ use windows::{HOST_OS, compositor_device, window_system};
+ 
+ #[cfg(all(test, target_os = "macos"))]
+ pub(crate) use macos::a_target;
++#[cfg(target_os = "android")]
++pub use android::set_native_window;
++#[cfg(target_os = "android")]
++pub(crate) use android::{
++    Surface, close, cursor_changed, follow_video, guest_mode_changed, host_screens, now, open,
++    pointer_dropped, standing_changed,
++};
+ #[cfg(target_os = "macos")]
+ pub(crate) use macos::shape_checks;
+ #[cfg(target_os = "macos")]
+diff --git a/crates/reims-vgpu-window/src/native/android.rs b/crates/reims-vgpu-window/src/native/android.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..652b77bbf0c172d31e8b6b1aa80c24520cc437b8
+--- /dev/null
++++ b/crates/reims-vgpu-window/src/native/android.rs
+@@ -0,0 +1,385 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++
++//! The window on Android: the host's own `ANativeWindow`, which a display is drawn into through
++//! a Vulkan swapchain over it.
++//!
++//! An Android process has no window system of its own to open a window through: the host owns
++//! what a display is drawn into (a `Surface`'s window, or an `AImageReader`'s, whose images then
++//! reach the host as `AHardwareBuffer`s), and gives it to the library before it makes the device
++//! ([`set_native_window`], the C API's `rvg_android_set_native_window`). The library takes a
++//! reference of its own to it (`ANativeWindow_acquire`). The first display's window to open
++//! takes the window given ([`open`]), and lets its reference go once its swapchain and surface
++//! are gone, at the window's end; a device made after that one needs a window given again. A
++//! display's window that finds none given opens none: the host is told so once (`crate::told`),
++//! and the display's presents are answered as a window's are, with nothing drawn.
++//!
++//! **The render thread.** One thread per window (`reims-vgpu.window`), started at the window's
++//! opening. It waits until a draw is asked for ([`Surface::request_draw`]: a present shown, a
++//! change of the scanout, the display's panel going off or on) and draws once for the asks that
++//! came since its last draw, through a presenter the display's sink makes over the window
++//! ([`FrameSink::presenter`](crate::FrameSink::presenter)), which makes the window's Vulkan
++//! surface ([`VulkanTarget`]: `vkCreateAndroidSurfaceKHR`), as `crate::present` says: made at the
++//! first draw, which the opening asks for, tried again after [`crate::present::RETRY`] where no image came in
++//! time, made again where one ends. Nothing else draws: no timer, and no refresh of a screen.
++//! Every call into the `ANativeWindow` but the reads of its size is the Vulkan driver's, on this
++//! thread: its buffers' dequeue at the take of an image and their queue at the present.
++//!
++//! **The size.** The drawable is the window's size in pixels as each draw reads it
++//! (`ANativeWindow_getWidth` and `ANativeWindow_getHeight`), a pixel a point, and the image its
++//! whole area until the guest sets a scanout, whose mode it then takes, aspect-fit
++//! (`crate::geometry::layout`). The host's screens are one screen of the size the window had
++//! when it was given, at [`REFRESH_HZ`] ([`host_screens`]).
++//!
++//! **What it does not do.** It takes no input, draws no cursor of the guest's and asks no
++//! question: the host's own window does what it wants of those.
++//!
++//! This file is what the shared window code asks of an OS's side: the surface a render thread
++//! draws on, the window's opening, changes and end, the host's screens and the clock.
++
++use std::ffi::c_void;
++use std::ptr::NonNull;
++use std::sync::Arc;
++use std::time::Duration;
++
++use ash::vk;
++use reims_vgpu_vulkan::core::platform::os::{Clock as _, MonoTime};
++use reims_vgpu_vulkan::core::work::spawn_named;
++use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
++use reims_vgpu_vulkan::exit_gate;
++use reims_vgpu_vulkan::os::{OsClock, OsThreads};
++
++use crate::geometry::{self, Insets};
++use crate::handle::Window;
++use crate::present::{Presenting, VulkanTarget};
++use crate::screens::HostScreen;
++use crate::told;
++
++/// The render thread's stack: 8 MiB, as the SDL windows' render threads have
++/// (`native/sdl_thread/render.rs`): a presenter's first swapchain is made on it.
++const STACK: usize = 8 << 20;
++
++/// The rate the host's one screen runs at, in Hz ([`host_screens`]): the window names none.
++const REFRESH_HZ: f64 = 60.0;
++
++// The NDK's `ANativeWindow` calls (`android/native_window.h`), in `libnativewindow.so` from API
++// level 26.
++#[link(name = "nativewindow")]
++unsafe extern "C" {
++    /// Takes a reference to `window`.
++    fn ANativeWindow_acquire(window: *mut c_void);
++    /// Lets a reference to `window` go.
++    fn ANativeWindow_release(window: *mut c_void);
++    /// `window`'s width in pixels, or a negative number.
++    fn ANativeWindow_getWidth(window: *mut c_void) -> i32;
++    /// `window`'s height in pixels, or a negative number.
++    fn ANativeWindow_getHeight(window: *mut c_void) -> i32;
++}
++
++/// The host's `ANativeWindow`, with a reference of the library's own, let go at its drop.
++#[derive(Debug)]
++struct NativeWindow(NonNull<c_void>);
++
++// SAFETY: an `ANativeWindow` counts its references atomically and serializes its calls itself,
++// so any thread may make them; the library's are the reads of its size and its release here,
++// and the Vulkan driver's on the window's render thread.
++unsafe impl Send for NativeWindow {}
++
++impl NativeWindow {
++    /// `window`, with a reference taken (`ANativeWindow_acquire`).
++    ///
++    /// # Safety
++    ///
++    /// `window` is a live `ANativeWindow`.
++    unsafe fn acquire(window: NonNull<c_void>) -> NativeWindow {
++        // SAFETY: the caller's.
++        unsafe { ANativeWindow_acquire(window.as_ptr()) };
++        NativeWindow(window)
++    }
++
++    /// Its size in pixels, width then height; 0 for a side the window does not answer.
++    fn pixels(&self) -> (u32, u32) {
++        // SAFETY: the window lives while this holds its reference.
++        let (width, height) = unsafe {
++            (
++                ANativeWindow_getWidth(self.0.as_ptr()),
++                ANativeWindow_getHeight(self.0.as_ptr()),
++            )
++        };
++        (
++            u32::try_from(width).unwrap_or(0),
++            u32::try_from(height).unwrap_or(0),
++        )
++    }
++}
++
++impl Drop for NativeWindow {
++    fn drop(&mut self) {
++        // SAFETY: the reference this took at its make.
++        unsafe { ANativeWindow_release(self.0.as_ptr()) };
++    }
++}
++
++impl VulkanTarget for NativeWindow {
++    /// A surface of the window (`vkCreateAndroidSurfaceKHR`, which `get_instance_proc_addr` looks
++    /// up on `instance`): `None` where the instance has no such command (its loader lists no
++    /// `VK_KHR_android_surface`) or makes none, which is logged.
++    fn create_surface(
++        &self,
++        get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
++        instance: vk::Instance,
++    ) -> Option<vk::SurfaceKHR> {
++        // SAFETY: a live instance's look-up of an instance command by its name.
++        let found =
++            unsafe { get_instance_proc_addr(instance, c"vkCreateAndroidSurfaceKHR".as_ptr()) };
++        let Some(found) = found else {
++            log::warn!(
++                target: "reims_vgpu_window",
++                "the instance has no vkCreateAndroidSurfaceKHR: the window has no Vulkan surface"
++            );
++            return None;
++        };
++        // SAFETY: the command the loader answers for the name, whose signature is
++        // `vkCreateAndroidSurfaceKHR`'s.
++        let create: vk::PFN_vkCreateAndroidSurfaceKHR = unsafe { std::mem::transmute(found) };
++        let info = vk::AndroidSurfaceCreateInfoKHR::default().window(self.0.as_ptr());
++        let mut surface = vk::SurfaceKHR::null();
++        // SAFETY: a valid create info naming the host's live window, which outlives the surface:
++        // the render thread lets its reference go after its presenter (`run`), on a live
++        // instance.
++        let made = unsafe { create(instance, &info, std::ptr::null(), &mut surface) };
++        if made == vk::Result::SUCCESS {
++            Some(surface)
++        } else {
++            log::warn!(
++                target: "reims_vgpu_window",
++                "vkCreateAndroidSurfaceKHR: {made}: the window has no Vulkan surface"
++            );
++            None
++        }
++    }
++}
++
++/// What the host gave the library ([`set_native_window`]).
++struct Given {
++    /// The window, until a display's window takes it at its opening ([`open`]).
++    window: Option<NativeWindow>,
++    /// Its size in pixels as it was given: the host's one screen's ([`host_screens`]).
++    pixels: Option<(u32, u32)>,
++}
++
++/// The window the host gave last, and its size.
++static GIVEN: Mutex<Given> = Mutex::new(Given {
++    window: None,
++    pixels: None,
++});
++
++/// The host gives `window`, its `ANativeWindow`, for the window of the next display that opens
++/// one (the module doc): the library takes a reference of its own to it, and lets go of the one
++/// it took to a window given before that no display took. Null gives none, and takes back one
++/// given before that no display took.
++///
++/// # Safety
++///
++/// `window` is null or a live `ANativeWindow`.
++pub unsafe fn set_native_window(window: *mut c_void) {
++    // SAFETY: the caller's.
++    let window = NonNull::new(window).map(|window| unsafe { NativeWindow::acquire(window) });
++    let pixels = window.as_ref().map(NativeWindow::pixels);
++    let before = std::mem::replace(&mut *GIVEN.lock(), Given { window, pixels });
++    // The release of one no display took, with the lock let go of.
++    drop(before);
++}
++
++/// What the render thread draws with, shared with the window.
++#[derive(Debug, Default)]
++pub(crate) struct Surface {
++    state: Mutex<SurfaceState>,
++    wake: Condvar,
++}
++
++/// The surface's state.
++#[derive(Debug, Default)]
++struct SurfaceState {
++    /// Something new to show, which no draw took yet.
++    dirty: bool,
++    refresh: Option<Duration>,
++    /// The window has ended: the render thread ends.
++    closed: bool,
++}
++
++impl Surface {
++    /// A surface with nothing to draw.
++    pub(crate) fn new() -> Surface {
++        Surface::default()
++    }
++
++    /// Changes the state with `f` and wakes the render thread.
++    fn update(&self, f: impl FnOnce(&mut SurfaceState)) {
++        f(&mut self.state.lock());
++        self.wake.notify_all();
++    }
++
++    /// A new frame, or a change of what the display shows: it is drawn.
++    pub(crate) fn request_draw(&self) {
++        self.update(|s| s.dirty = true);
++    }
++
++    /// Android presents through the swapchain. There is no direct plane whose
++    /// release the presenter needs to check between draws (see [`crate::Window::look_now`]).
++    pub(crate) fn request_look(&self) {}
++
++    /// A change of the guest's cursor: the window draws none (the module doc).
++    pub(crate) fn request_cursor_draw(&self) {}
++
++    /// The refresh of the window's screen: no draw is paced by it (the module doc).
++    pub(crate) fn set_refresh(&self, refresh: Duration) {
++        self.state.lock().refresh = Some(refresh);
++    }
++
++    pub(crate) fn refresh(&self) -> Duration {
++        self.state.lock().refresh.unwrap_or(crate::pace::DEFAULT_REFRESH)
++    }
++
++    /// The window's end: the render thread ends.
++    pub(crate) fn close(&self) {
++        self.update(|s| s.closed = true);
++    }
++
++    /// Waits for the next draw: whether there is one, false at the window's end. `retry` asks
++    /// for the last draw again after the delay the presenter gave, or as soon as a newer one is asked for.
++    fn next(&self, retry: Option<Duration>) -> bool {
++        let mut state = self.state.lock();
++        if let Some(delay) = retry.filter(|_| !state.closed && !state.dirty) {
++            self.wake.wait_for(&mut state, delay);
++            state.dirty = true;
++        }
++        loop {
++            if state.closed {
++                return false;
++            }
++            if std::mem::take(&mut state.dirty) {
++                return true;
++            }
++            self.wake.wait(&mut state);
++        }
++    }
++}
++
++/// Starts `window`'s render thread over the `ANativeWindow` the host gave, which it takes, and
++/// asks for its first draw, which makes its swapchain; where the host gave none, or a display's
++/// window took it already, opens no window and tells the host so.
++pub(crate) fn open(window: &Arc<Window>) {
++    let given = GIVEN.lock().window.take();
++    let Some(native) = given else {
++        told::none(
++            "the host gave no ANativeWindow for the display's window \
++             (rvg_android_set_native_window), or another display's window took it",
++        );
++        return;
++    };
++    window.surface().request_draw();
++    let window = Arc::clone(window);
++    spawn_named(
++        &OsThreads::new(),
++        "reims-vgpu.window",
++        STACK,
++        move || run(&window, native),
++    );
++}
++
++/// The render thread's body: draws into `native` until the window's end, then lets its
++/// presenter go, and with it the swapchain and the surface, and only then its reference to
++/// `native`, so the surface always goes before the window under it.
++fn run(window: &Window, native: NativeWindow) {
++    let surface = window.surface();
++    let mut presenting = Presenting::new(window.port());
++    let mut retry = None;
++    while surface.next(retry) {
++        retry = None;
++        // A frame is a step of the exit gate's: the process's exit waits for the frame in
++        // progress, and the next one parks the thread for good.
++        let Some(_step) = exit_gate::step() else {
++            exit_gate::stay()
++        };
++        if presenting.needs_presenter() {
++            // The sink is copied out of the window's lock: none is held while it answers.
++            let Some(sink) = window.sink() else {
++                continue;
++            };
++            presenting.make(|| sink.presenter(&native), || None);
++        }
++        let (width, height) = native.pixels();
++        let layout = geometry::layout(
++            (f64::from(width), f64::from(height)),
++            1.0,
++            Insets::default(),
++            window.mode(),
++        );
++        retry = presenting.draw(
++            layout.drawable,
++            layout.screen_scale,
++            layout.pixels.into(),
++            None,
++            None,
++        );
++        if presenting.shown() {
++            window.set_shown();
++        }
++    }
++    drop(presenting);
++    drop(native);
++}
++
++/// The guest of window `id` set a mode: the window keeps its size, and its next draw, which the
++/// scanout's change asks for, lays the image out for the mode.
++pub(crate) fn guest_mode_changed(_id: u64) {}
++
++/// The Android host owns display wakefulness and focus.
++pub(crate) fn follow_video() {}
++pub(crate) fn standing_changed(_id: u64) {}
++
++/// The guest's cursor changed: the window shows none.
++pub(crate) fn cursor_changed(_id: u64) {}
++
++/// A drag ended over window `id`: the window has no pointer.
++pub(crate) fn pointer_dropped(_id: u64, _at: (u16, u16), _mode: (u16, u16)) {}
++
++/// The close of window `id`: its render thread ends by itself ([`Surface::close`]), and there is
++/// nothing else of it.
++pub(crate) fn close(_id: u64) {}
++
++/// Now, on the monotonic clock the library's platform reads (`OsClock`).
++pub(crate) fn now() -> MonoTime {
++    OsClock::new().now_mono()
++}
++
++/// The host's screens: one of the size the window the host gave last had when it was given, a
++/// pixel a point, at [`REFRESH_HZ`]; none where the host gave no window.
++pub(crate) fn host_screens() -> Vec<HostScreen> {
++    let pixels = GIVEN.lock().pixels;
++    pixels
++        .map(|pixels| HostScreen {
++            id: 0,
++            pixels,
++            scale: 1.0,
++            refresh_hz: REFRESH_HZ,
++            rates_hz: vec![REFRESH_HZ],
++        })
++        .into_iter()
++        .collect()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// Only a frame wakes the Android presenter. The guest cursor is drawn off this surface.
++    #[test]
++    fn a_cursor_move_does_not_request_an_android_frame() {
++        let surface = Surface::new();
++        surface.request_cursor_draw();
++        assert!(!surface.state.lock().dirty);
++        surface.request_draw();
++        assert!(surface.state.lock().dirty);
++    }
++}
+diff --git a/crates/reims-vgpu-window/src/present.rs b/crates/reims-vgpu-window/src/present.rs
+index 59f4dcf1fd06e39deb7393545de4c7dc1f3e2d50..c0908599145a67cbced9da15ceb373490fb73f0c 100644
+--- a/crates/reims-vgpu-window/src/present.rs
++++ b/crates/reims-vgpu-window/src/present.rs
+@@ -231,8 +231,8 @@ pub trait VulkanTarget {
+     /// A plane the compositor shows a buffer on over the window, with no draw of the window's own
+     /// (`crate::direct`): on Linux under Wayland a subsurface of the window's surface, made at its
+     /// first ready (`native/linux/plane.rs`), which the caller drops before the window goes, as it
+-    /// drops the window's Vulkan surface. `None` where the window system has none: X11.
+-    #[cfg(target_os = "linux")]
++    /// drops the window's Vulkan surface. `None` where the window system has none, as on X11 or Android.
++    #[cfg(any(target_os = "linux", target_os = "android"))]
+     fn direct_plane(&self) -> Option<Box<dyn crate::direct::DirectPlane>> {
+         None
+     }
+diff --git a/crates/reims-vgpu-window/src/surface.rs b/crates/reims-vgpu-window/src/surface.rs
+index e7b66068f69fa52028d1bcee2eba47f33c48f1b3..f9604f033f38974e670968787c703dcf86317f34 100644
+--- a/crates/reims-vgpu-window/src/surface.rs
++++ b/crates/reims-vgpu-window/src/surface.rs
+@@ -376,9 +376,9 @@ mod tests {
+ 
+     use super::*;
+     use crate::geometry::{self, Insets};
+-    use crate::handle::Window;
+-    use crate::native;
+     use crate::present::RETRY;
++    #[cfg(not(target_os = "android"))]
++    use crate::{handle::Window, native};
+ 
+     /// What a window draws on, for the state's logic.
+     #[derive(Clone, Debug)]
+@@ -596,6 +596,7 @@ mod tests {
+     /// screen (60 Hz, where the window is told no other rate), where the window draws it: one
+     /// draw, at the last place, not one a move. A run whose moves took more than half a
+     /// refresh (a loaded host) is tried again
++    #[cfg(not(target_os = "android"))]
+     #[test]
+     fn guest_cursor_moves_inside_one_refresh_are_drawn_once() {
+         const MOVES: u16 = 8;
+diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
+index a5e0f3581dfd5f13276b39b491a686417a19f171..3d40b544f0158e4a6f3b55d92bb34c3ef5d55db7 100644
+--- a/crates/reims-vgpu/src/lib.rs
++++ b/crates/reims-vgpu/src/lib.rs
+@@ -71,6 +71,11 @@ pub type DefaultPlatform = RtPlatform;
+ /// The shape a display's window keeps (`WindowConfig::shape`), why a ratio is none, and the
+ /// most pixels its step may be either way.
+ pub use reims_vgpu_window::geometry::{SHAPE_STEP_MAX, Shape, ShapeRefused};
++/// On Android, gives the library the host's `ANativeWindow`, which the window of the next
++/// device made with one draws into (`reims-vgpu-window`'s `native/android.rs`); the C API's
++/// `rvg_android_set_native_window`.
++#[cfg(target_os = "android")]
++pub use reims_vgpu_window::set_native_window as set_android_native_window;
+ pub use reims_vgpu_window::{
+     BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, CloseFn, KeyFn,
+     MomentumPhase, PointerFn, ResumeFn, ScrollEvent, ScrollFn, ScrollPhase, WindowCallbacks,
+diff --git a/docs/api.md b/docs/api.md
+index 7d284015e36d91a2558431e9d538d232fbd6e3c8..7865cb274fceb810a06b0734244ee50022ce7009 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -454,6 +454,8 @@ QEMU keeps the log is [qemu.md](qemu.md), "BAR 2".
+ 
+ The C API's tests compile the header as C11, as C++17 and, on macOS, as Objective-C.
+ 
++On Android, `rvg_android_set_native_window` gives the library the `ANativeWindow` to draw display 0 into before device creation. It does nothing on other platforms.
++
+ ### Windows forms
+ 
+ Two items take the host's OS handles, and Windows has its own form of each, under
