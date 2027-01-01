@@ -1,6 +1,6 @@
 # OneDroid
 
-## НА ДАННЫЙ МОМЕНТ МОЯ РАБОТА ПРЕКРАЩЕНА. РЕБЯТА ИЗ ОСНОВНОГО РЕПОЗИТОРИЯ  [iDroid](https://github.com/tiann/iDroid) ДОСТИГЛИ ОЧЕНЬ БОЛЬШИХ УСПЕХОВ, НЕ УГНАТЬСЯ. ДАННЫЙ ФОРК БУДЕТ АРХИВИРОВАН. СЕЙЧАС В ВЕТКЕ РЕЛИЗОВ ЛИШЬ СОХРАНЯЮТСЯ СВЕЖИЕ CODE MILESTONES ИЗ ОСНОВНОГО РЕПО. ФОНАРИК, КАМЕРА И МОДЕМ УЖЕ РЕАЛИЗОВАНЫ В IdROID.
+## НА ДАННЫЙ МОМЕНТ МОЯ РАБОТА ПРЕКРАЩЕНА. РЕБЯТА ИЗ ОСНОВНОГО РЕПОЗИТОРИЯ  [iDroid](https://github.com/tiann/iDroid) ДОСТИГЛИ ОЧЕНЬ БОЛЬШИХ УСПЕХОВ, ЗА ЧТО ИМ ОГРОМНОЕ СПАСИБО. МНЕ НЕ УГНАТЬСЯ. ДАННЫЙ ФОРК БУДЕТ АРХИВИРОВАН. СЕЙЧАС В ВЕТКЕ РЕЛИЗОВ ЛИШЬ СОХРАНЯЮТСЯ СВЕЖИЕ CODE MILESTONES ИЗ ОСНОВНОГО РЕПО. ФОНАРИК, КАМЕРА И МОДЕМ УЖЕ РЕАЛИЗОВАНЫ В IdROID.
 An independent experimental fork of [iDroid](https://github.com/tiann/iDroid), an arm64
 compatibility project that runs unmodified iOS user space on Android.
 
