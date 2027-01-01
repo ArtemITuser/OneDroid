@@ -1,0 +1,9 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="settings_advanced_graphics">高级图形选项</string>
+    <string name="settings_developer_diagnostics">开发者诊断</string>
+    <string name="settings_mac_resolution_help">调低分辨率可减轻 GPU 和内存的负担。仅影响本机的内置屏幕。</string>
+    <string name="settings_turnip_help">仅对 Turnip 驱动有效。画面出现黑点或失真时，请选择“安全模式（禁用 UBWC）”。</string>
+    <string name="rebuild_icons">重建应用图标</string>
+    <string name="rebuild_icons_detail">图标空白或错乱时使用。下次启动会多花几分钟，应用及其数据会保留。</string>
+</resources>

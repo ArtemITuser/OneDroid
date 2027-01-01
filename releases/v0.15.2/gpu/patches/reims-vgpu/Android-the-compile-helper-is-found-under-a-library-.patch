@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Wed, 9 Dec 2026 10:08:31 +0800
+Subject: [PATCH] Android: the compile helper is found under a library's name
+ too
+
+An Android app's package unpacks an executable only where it is named as a library, so the
+helper lies beside the process's executable as libreims_vgpu_compile.so there.
+
+iDroid: 2ba9d46
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ .../src/os/compile_helper.rs                  | 20 ++++++++++++++++---
+ 1 file changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/os/compile_helper.rs b/crates/reims-vgpu-vulkan/src/os/compile_helper.rs
+index 2dcca0bdbefc3d680e4d1982a0676efd49a5fd0c..cf969c7180a618eb44bbefbc1a941aedbbc96d7a 100644
+--- a/crates/reims-vgpu-vulkan/src/os/compile_helper.rs
++++ b/crates/reims-vgpu-vulkan/src/os/compile_helper.rs
+@@ -1386,10 +1386,24 @@ pub(crate) fn beside_us(name: &str) -> Result<PathBuf, String> {
+     let exe = std::env::current_exe().map_err(|e| format!("the process's executable: {e}"))?;
+     let program = exe.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+     if program.is_file() {
+-        Ok(program)
+-    } else {
+-        Err(format!("{} is not there", program.display()))
++        return Ok(program);
+     }
++    // Android extracts packaged executables only under library names. The
++    // development layout still puts reims-vgpu-compile beside gpu-host.
++    #[cfg(target_os = "android")]
++    {
++        let packaged = exe.with_file_name(format!("lib{}.so", name.replace('-', "_")));
++        if packaged.is_file() {
++            return Ok(packaged);
++        }
++        Err(format!(
++            "neither {} nor {} is there",
++            program.display(),
++            packaged.display()
++        ))
++    }
++    #[cfg(not(target_os = "android"))]
++    Err(format!("{} is not there", program.display()))
+ }
+ 
+ /// The helper's side: arms what ends the helper with the library's process where the OS needs the

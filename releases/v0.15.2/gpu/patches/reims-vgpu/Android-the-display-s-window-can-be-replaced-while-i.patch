@@ -1,0 +1,301 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wwrrj <54472974+wwrrj@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 13:25:06 +0800
+Subject: [PATCH] Android: the display's window can be replaced while it draws
+
+A host that returns its image reader's buffers by their release fences (iDroid's gpu-host) may
+be left holding images the display has not released when its link to the display closes: that
+reader cannot be used again, and the window given at the start was the only one a display took.
+
+rvg_android_replace_native_window gives the active display a fresh ANativeWindow of the same
+size. The render thread takes it between draws, destroys the swapchain and the Vulkan surface of
+the old one, makes them anew over the new one and then answers: on true the host may delete the
+old reader. It answers false where there is no active display, the display is closing, or a
+replacement is already waiting. Other hosts have the function and answer false.
+
+iDroid: #292
+Upstream-Status: Pending
+Signed-off-by: wwrrj <54472974+wwrrj@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/reims-vgpu-c/include/reims_vgpu.h      |  6 ++
+ crates/reims-vgpu-c/src/window.rs             | 24 +++++
+ crates/reims-vgpu-window/src/lib.rs           |  2 +
+ crates/reims-vgpu-window/src/native.rs        |  4 +-
+ .../reims-vgpu-window/src/native/android.rs   | 87 ++++++++++++++++---
+ crates/reims-vgpu/src/lib.rs                  |  2 +
+ 6 files changed, 112 insertions(+), 13 deletions(-)
+
+diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
+index 3d870a9cbf915712ee31f4ce33c6242f3b7ef616..c72b62575fa1293dd48867171d8904d784382c95 100644
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -1065,6 +1065,12 @@ size_t rvg_awdl_receive(RvgAwdl *awdl, uint8_t *buf, size_t cap);
+ // `a_native_window` is NULL or a live ANativeWindow.
+ void rvg_android_set_native_window(void *a_native_window);
+ 
++/* Switch the active Android display to a live ANativeWindow of the same size.
++ * Call outside the render thread. True means the old swapchain and Vulkan surface
++ * have been destroyed and the old reader may be deleted. Keep the new reader
++ * alive while the display uses it. False means the display did not take the window. */
++bool rvg_android_replace_native_window(void *a_native_window);
++
+ // A new Bluetooth device, as the controller comes out of power-on, linked to the Bluetooth
+ // sharing arbiter where the host gives bytes_waiting and the arbiter runs. Its config and
+ // callbacks are read before the table is the library's: a struct_size refusal runs no destroy,
+diff --git a/crates/reims-vgpu-c/src/window.rs b/crates/reims-vgpu-c/src/window.rs
+index 5eb254caae0924f44a179a4743c4c1dafa1f74de..372a42e0af182dabc40f181b428b4b49668f773a 100644
+--- a/crates/reims-vgpu-c/src/window.rs
++++ b/crates/reims-vgpu-c/src/window.rs
+@@ -381,5 +381,29 @@ pub unsafe extern "C" fn rvg_android_set_native_window(a_native_window: *mut c_v
+     })
+ }
+ 
++/// Replaces the active Android display's native window on its render thread. A true
++/// result means the old swapchain and Vulkan surface are gone. The host keeps the
++/// new reader alive while in use. On other hosts or without an active display,
++/// returns false.
++///
++/// # Safety
++/// `a_native_window` is a live ANativeWindow on Android. Call on a host thread
++/// outside the renderer.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rvg_android_replace_native_window(a_native_window: *mut c_void) -> bool {
++    ffi::export(|| {
++        #[cfg(target_os = "android")]
++        // SAFETY: the caller's contract.
++        unsafe {
++            reims_vgpu::replace_android_native_window(a_native_window)
++        }
++        #[cfg(not(target_os = "android"))]
++        {
++            let _ = a_native_window;
++            false
++        }
++    })
++}
++
+ #[cfg(test)]
+ mod tests;
+diff --git a/crates/reims-vgpu-window/src/lib.rs b/crates/reims-vgpu-window/src/lib.rs
+index 7c9764e942b6e0b859e2f655c58215e807ca3ae9..4cd1e61aa3d748623c6cc8e19cfd6d00b69fa1f9 100644
+--- a/crates/reims-vgpu-window/src/lib.rs
++++ b/crates/reims-vgpu-window/src/lib.rs
+@@ -131,6 +131,8 @@ pub use config::{
+ };
+ pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, ImagePlace, PixelRect, Window};
+ pub use keys::{guest_resumed, guest_started};
++#[cfg(target_os = "android")]
++pub use native::replace_native_window;
+ /// On Android, the host's `ANativeWindow` for the window of the next display that opens one
+ /// (`native/android.rs`).
+ #[cfg(target_os = "android")]
+diff --git a/crates/reims-vgpu-window/src/native.rs b/crates/reims-vgpu-window/src/native.rs
+index ffa7c00090a88175299868ee9f61548d9ab3f667..f10afdba1cec1da624a84c5433ad17ff1a8093ad 100644
+--- a/crates/reims-vgpu-window/src/native.rs
++++ b/crates/reims-vgpu-window/src/native.rs
+@@ -39,12 +39,12 @@ use windows::{HOST_OS, compositor_device, window_system};
+ #[cfg(all(test, target_os = "macos"))]
+ pub(crate) use macos::a_target;
+ #[cfg(target_os = "android")]
+-pub use android::set_native_window;
+-#[cfg(target_os = "android")]
+ pub(crate) use android::{
+     Surface, close, cursor_changed, follow_video, guest_mode_changed, host_screens, now, open,
+     pointer_dropped, standing_changed,
+ };
++#[cfg(target_os = "android")]
++pub use android::{replace_native_window, set_native_window};
+ #[cfg(target_os = "macos")]
+ pub(crate) use macos::shape_checks;
+ #[cfg(target_os = "macos")]
+diff --git a/crates/reims-vgpu-window/src/native/android.rs b/crates/reims-vgpu-window/src/native/android.rs
+index 652b77bbf0c172d31e8b6b1aa80c24520cc437b8..037b0b9fc6a29f135d3e03006ebae2208e385899 100644
+--- a/crates/reims-vgpu-window/src/native/android.rs
++++ b/crates/reims-vgpu-window/src/native/android.rs
+@@ -38,7 +38,7 @@
+ 
+ use std::ffi::c_void;
+ use std::ptr::NonNull;
+-use std::sync::Arc;
++use std::sync::{Arc, Weak, mpsc};
+ use std::time::Duration;
+ 
+ use ash::vk;
+@@ -165,12 +165,15 @@ struct Given {
+     window: Option<NativeWindow>,
+     /// Its size in pixels as it was given: the host's one screen's ([`host_screens`]).
+     pixels: Option<(u32, u32)>,
++    /// The display using the host's window, while its render thread lives.
++    active: Weak<Window>,
+ }
+ 
+ /// The window the host gave last, and its size.
+ static GIVEN: Mutex<Given> = Mutex::new(Given {
+     window: None,
+     pixels: None,
++    active: Weak::new(),
+ });
+ 
+ /// The host gives `window`, its `ANativeWindow`, for the window of the next display that opens
+@@ -185,11 +188,55 @@ pub unsafe fn set_native_window(window: *mut c_void) {
+     // SAFETY: the caller's.
+     let window = NonNull::new(window).map(|window| unsafe { NativeWindow::acquire(window) });
+     let pixels = window.as_ref().map(NativeWindow::pixels);
+-    let before = std::mem::replace(&mut *GIVEN.lock(), Given { window, pixels });
++    let mut given = GIVEN.lock();
++    given.pixels = pixels;
++    let before = std::mem::replace(&mut given.window, window);
++    drop(given);
+     // The release of one no display took, with the lock let go of.
+     drop(before);
+ }
+ 
++/// Switches the active display to a fresh window and waits for the old Vulkan surface
++/// and swapchain to be destroyed. Returns false if the display cannot take it.
++///
++/// # Safety
++///
++/// `window` is a live `ANativeWindow`. Call from a host thread outside the renderer.
++pub unsafe fn replace_native_window(window: *mut c_void) -> bool {
++    let Some(native) = NonNull::new(window) else {
++        return false;
++    };
++    let Some(active) = GIVEN.lock().active.upgrade() else {
++        return false;
++    };
++    let (done, retired) = mpsc::channel();
++    let surface = active.surface();
++    {
++        let mut state = surface.state.lock();
++        if state.closed || state.replacement.is_some() {
++            return false;
++        }
++        // SAFETY: the caller's window is live.
++        state.replacement = Some(Replacement {
++            native: unsafe { NativeWindow::acquire(native) },
++            done,
++        });
++    }
++    surface.wake.notify_all();
++    retired.recv().is_ok()
++}
++
++#[derive(Debug)]
++struct Replacement {
++    native: NativeWindow,
++    done: mpsc::Sender<()>,
++}
++
++enum Work {
++    Draw,
++    Replace(Replacement),
++}
++
+ /// What the render thread draws with, shared with the window.
+ #[derive(Debug, Default)]
+ pub(crate) struct Surface {
+@@ -205,6 +252,7 @@ struct SurfaceState {
+     refresh: Option<Duration>,
+     /// The window has ended: the render thread ends.
+     closed: bool,
++    replacement: Option<Replacement>,
+ }
+ 
+ impl Surface {
+@@ -242,23 +290,30 @@ impl Surface {
+ 
+     /// The window's end: the render thread ends.
+     pub(crate) fn close(&self) {
+-        self.update(|s| s.closed = true);
++        self.update(|s| {
++            s.closed = true;
++            s.replacement = None;
++        });
+     }
+ 
+     /// Waits for the next draw: whether there is one, false at the window's end. `retry` asks
+     /// for the last draw again after the delay the presenter gave, or as soon as a newer one is asked for.
+-    fn next(&self, retry: Option<Duration>) -> bool {
++    fn next(&self, retry: Option<Duration>) -> Option<Work> {
+         let mut state = self.state.lock();
+-        if let Some(delay) = retry.filter(|_| !state.closed && !state.dirty) {
++        if let Some(delay) = retry.filter(|_| !state.closed && !state.dirty && state.replacement.is_none()) {
+             self.wake.wait_for(&mut state, delay);
+             state.dirty = true;
+         }
+         loop {
+             if state.closed {
+-                return false;
++                return None;
++            }
++            if let Some(next) = state.replacement.take() {
++                state.dirty = true;
++                return Some(Work::Replace(next));
+             }
+             if std::mem::take(&mut state.dirty) {
+-                return true;
++                return Some(Work::Draw);
+             }
+             self.wake.wait(&mut state);
+         }
+@@ -269,14 +324,16 @@ impl Surface {
+ /// asks for its first draw, which makes its swapchain; where the host gave none, or a display's
+ /// window took it already, opens no window and tells the host so.
+ pub(crate) fn open(window: &Arc<Window>) {
+-    let given = GIVEN.lock().window.take();
+-    let Some(native) = given else {
++    let mut given = GIVEN.lock();
++    let Some(native) = given.window.take() else {
+         told::none(
+             "the host gave no ANativeWindow for the display's window \
+              (rvg_android_set_native_window), or another display's window took it",
+         );
+         return;
+     };
++    given.active = Arc::downgrade(window);
++    drop(given);
+     window.surface().request_draw();
+     let window = Arc::clone(window);
+     spawn_named(
+@@ -290,17 +347,25 @@ pub(crate) fn open(window: &Arc<Window>) {
+ /// The render thread's body: draws into `native` until the window's end, then lets its
+ /// presenter go, and with it the swapchain and the surface, and only then its reference to
+ /// `native`, so the surface always goes before the window under it.
+-fn run(window: &Window, native: NativeWindow) {
++fn run(window: &Window, mut native: NativeWindow) {
+     let surface = window.surface();
+     let mut presenting = Presenting::new(window.port());
+     let mut retry = None;
+-    while surface.next(retry) {
++    while let Some(work) = surface.next(retry) {
+         retry = None;
+         // A frame is a step of the exit gate's: the process's exit waits for the frame in
+         // progress, and the next one parks the thread for good.
+         let Some(_step) = exit_gate::step() else {
+             exit_gate::stay()
+         };
++        if let Work::Replace(next) = work {
++            // The host can delete the old reader once the last producer has gone.
++            drop(presenting);
++            drop(std::mem::replace(&mut native, next.native));
++            presenting = Presenting::new(window.port());
++            let _ = next.done.send(());
++            continue;
++        }
+         if presenting.needs_presenter() {
+             // The sink is copied out of the window's lock: none is held while it answers.
+             let Some(sink) = window.sink() else {
+diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
+index 3d40b544f0158e4a6f3b55d92bb34c3ef5d55db7..94c3038c27a46e6a1b4e19f0924ac86f28f814dd 100644
+--- a/crates/reims-vgpu/src/lib.rs
++++ b/crates/reims-vgpu/src/lib.rs
+@@ -71,6 +71,8 @@ pub type DefaultPlatform = RtPlatform;
+ /// The shape a display's window keeps (`WindowConfig::shape`), why a ratio is none, and the
+ /// most pixels its step may be either way.
+ pub use reims_vgpu_window::geometry::{SHAPE_STEP_MAX, Shape, ShapeRefused};
++#[cfg(target_os = "android")]
++pub use reims_vgpu_window::replace_native_window as replace_android_native_window;
+ /// On Android, gives the library the host's `ANativeWindow`, which the window of the next
+ /// device made with one draws into (`reims-vgpu-window`'s `native/android.rs`); the C API's
+ /// `rvg_android_set_native_window`.
