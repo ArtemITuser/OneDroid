@@ -22,3 +22,4 @@ Original source: https://github.com/tiann/iDroid
 | v0.14.1 | 98d6e2f2e02f0b9f2dd439477de68e1fd08344b9 | releases/v0.14.1/ | upstream-v0.14.1 |
 | v0.15.0 | 78cade3d3277d2f251ddbe748cdf9bbdf5d193a7 | releases/v0.15.0/ | upstream-v0.15.0 |
 | v0.15.1 | 666fa2a1caaedbe0404ad2f207abed73b1f880b3 | releases/v0.15.1/ | upstream-v0.15.1 |
+| v0.15.2 | 416b5ad430f1c04372f9f898c2e93a744d14bb53 | releases/v0.15.2/ | upstream-v0.15.2 |
